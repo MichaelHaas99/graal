@@ -45,6 +45,7 @@ import com.oracle.svm.core.code.RuntimeCodeCache;
 import com.oracle.svm.guest.staging.core.code.UntetheredCodeInfo;
 import com.oracle.svm.core.code.UntetheredCodeInfoAccess;
 import com.oracle.svm.core.deopt.Deoptimizer;
+import com.oracle.svm.core.deopt.SubstrateInstalledCode;
 import com.oracle.svm.guest.staging.core.graal.stackvalue.UnsafeStackValue;
 import com.oracle.svm.core.sampler.SamplerSampleWriter;
 import com.oracle.svm.core.sampler.SamplerSampleWriterData;
@@ -74,7 +75,8 @@ import com.oracle.svm.shared.util.VMError;
  * Java-level stack traces at a later point in time. With runtime compilation and deoptimization,
  * this can be unsafe because an IP may refer to code that has since been invalidated or no longer
  * maps to the expected method. For now, we therefore skip stack traces that contain
- * runtime-compiled code, see GR-43686.
+ * runtime-compiled code, see GR-43686. A synchronous walk may omit the JNI downcall stub and
+ * retain the surrounding AOT frames.
  * <p>
  * If the async sampler is used, skipping run-time compiled is unsafe and therefore not supported.
  * The stack walking code can still be shared between the samplers because the validation in
@@ -282,7 +284,17 @@ public final class JfrStackWalker {
             if (JavaFrames.isUnknownFrame(frame) || isAsync && !hasValidCaller(walk, frame)) {
                 /* Most likely, the stack walk already started with a wrong SP or IP. */
                 return UNPARSEABLE_STACK;
-            } else if (Deoptimizer.checkIsDeoptimized(frame) || !UntetheredCodeInfoAccess.isAOTImageCode(frame.getIPCodeInfo())) {
+            } else if (Deoptimizer.checkIsDeoptimized(frame)) {
+                return SKIPPED;
+            }
+            if (!UntetheredCodeInfoAccess.isAOTImageCode(frame.getIPCodeInfo())) {
+                if (!isAsync) {
+                    SubstrateInstalledCode installedCode = CodeInfoTable.lookupInstalledCode(frame.getIP());
+                    if (installedCode != null && installedCode.isJNIDowncallStub()) {
+                        // Retain the callback stack without recording the stub IP.
+                        continue;
+                    }
+                }
                 return SKIPPED;
             }
 
