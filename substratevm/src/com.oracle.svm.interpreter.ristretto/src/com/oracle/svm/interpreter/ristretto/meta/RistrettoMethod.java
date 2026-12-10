@@ -814,7 +814,10 @@ public final class RistrettoMethod extends SubstrateMethod {
             invalidatedInvocationCode = INSTALLED_CODE_UPDATER.compareAndSet(this, expectedInstalledCode, null);
             if (invalidatedInvocationCode) {
                 RistrettoDiagnostics.InvalidatedCode.getAndIncrement();
-                if (reprofile && usesInterpreterProfile()) {
+                if (isNative()) {
+                    // Start cold again so new JNI calls have a chance to use the interpreter.
+                    invocationCount = 0;
+                } else if (reprofile && usesInterpreterProfile()) {
                     RistrettoDiagnostics.ReprofileRequested.getAndIncrement();
                     reprofileInterpreterProfile();
                 }
@@ -1018,12 +1021,13 @@ public final class RistrettoMethod extends SubstrateMethod {
 
     @Override
     public int getMaxStackSize() {
-        return interpreterMethod.getMaxStackSize();
+        // Synthetic JNI graphs need space for a return value or an exception.
+        return isNative() ? JavaKind.Long.getSlotCount() : interpreterMethod.getMaxStackSize();
     }
 
     @Override
     public int getMaxLocals() {
-        return interpreterMethod.getMaxLocals();
+        return isNative() ? interpreterMethod.getSignature().slotsForParameters(!isStatic()) : interpreterMethod.getMaxLocals();
     }
 
     @Override

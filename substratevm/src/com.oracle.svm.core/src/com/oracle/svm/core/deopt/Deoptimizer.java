@@ -506,6 +506,9 @@ public final class Deoptimizer {
                 Pointer ip = (Pointer) frameIp;
                 if ((ip.aboveOrEqual(fromIp) && ip.belowThan(toIp)) || deoptAll) {
                     CodeInfoQueryResult queryResult = CodeInfoTable.lookupCodeInfoQueryResult(codeInfo, frameIp);
+                    if (deoptAll && !canEagerlyDeoptimize(queryResult.getFrameInfo(), frameIp)) {
+                        return true;
+                    }
                     Deoptimizer deoptimizer = new Deoptimizer(frameSp, queryResult, targetThread, requestingThread);
                     deoptimizer.deoptSourceFrameLazily(frameIp, deoptAll);
                 }

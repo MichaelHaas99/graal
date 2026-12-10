@@ -249,18 +249,22 @@ public class RuntimeCodeCache {
         codeInfos = newCodeInfos;
     }
 
-    protected void invalidateMethod(CodeInfo info) {
+    protected void invalidateMethod(CodeInfo info, boolean deoptimize) {
         assert VMOperation.isInProgressAtSafepoint() : "illegal state";
         prepareInvalidation(info);
 
-        /*
-         * Deoptimize all invocations that are on the stack. This performs a stack walk, so all
-         * metadata must be intact (even though the method was already marked as non-invokable).
-         */
-        Deoptimizer.deoptimizeInRange(CodeInfoAccess.getCodeStart(info), CodeInfoAccess.getCodeEnd(info), false, CurrentIsolate.getCurrentThread());
+        if (deoptimize) {
+            /*
+             * Deoptimize all invocations that are on the stack. This performs a stack walk, so all
+             * metadata must be intact even though the method can no longer be entered.
+             */
+            Deoptimizer.deoptimizeInRange(CodeInfoAccess.getCodeStart(info), CodeInfoAccess.getCodeEnd(info), false, CurrentIsolate.getCurrentThread());
+        }
 
-        boolean removeNow = !LazyDeoptimization.getValue();
+        // A non-deoptimizable frame can still be active. Let the GC reclaim it once it returns.
+        boolean removeNow = deoptimize && !LazyDeoptimization.getValue();
         continueInvalidation(info, removeNow);
+        assert CodeInfoAccess.getState(info) == (removeNow ? CodeInfo.STATE_REMOVED_FROM_CODE_CACHE : CodeInfo.STATE_NON_ENTRANT);
     }
 
     protected void invalidateNonStackMethod(CodeInfo info) {

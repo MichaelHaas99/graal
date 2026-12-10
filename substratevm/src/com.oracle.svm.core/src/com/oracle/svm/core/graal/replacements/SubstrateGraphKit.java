@@ -100,13 +100,19 @@ public class SubstrateGraphKit extends GraphKit {
     @SuppressWarnings("this-escape")
     public SubstrateGraphKit(DebugContext debug, ResolvedJavaMethod stubMethod, Providers providers,
                     GraphBuilderConfiguration.Plugins graphBuilderPlugins, CompilationIdentifier compilationId, boolean recordInlinedMethods) {
-        super(debug, stubMethod, providers, graphBuilderPlugins, compilationId, null, true, recordInlinedMethods);
+        this(createGraph(debug, stubMethod, compilationId, null, recordInlinedMethods), stubMethod, providers, graphBuilderPlugins, true);
+    }
+
+    @SuppressWarnings("this-escape")
+    public SubstrateGraphKit(StructuredGraph graph, ResolvedJavaMethod stubMethod, Providers providers,
+                    GraphBuilderConfiguration.Plugins graphBuilderPlugins, boolean eagerResolve) {
+        super(graph, stubMethod, providers, graphBuilderPlugins, true);
         assert getWordTypes() != null : "Support for Word types is mandatory";
         frameState = new FrameStateBuilder(this, stubMethod, graph);
         frameState.disableKindVerification();
         frameState.disableStateVerification();
         List<ValueNode> collectedArguments = new ArrayList<>();
-        frameState.initializeForMethodStart(null, true, graphBuilderPlugins, collectedArguments);
+        frameState.initializeForMethodStart(null, eagerResolve, graphBuilderPlugins, collectedArguments);
         initialArguments = Collections.unmodifiableList(collectedArguments);
         graph.start().setStateAfter(frameState.create(bci(), graph.start()));
     }

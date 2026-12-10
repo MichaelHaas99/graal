@@ -1044,7 +1044,7 @@ public final class InterpreterToVM {
         // All done, we can do the call.
         try {
             if (callRuntimeLoadedJNI) {
-                return Interpreter.JNIDowncallRoot.execute(target, calleeArgs);
+                return InterpreterStubSection.callJNIDowncall(target, calleeArgs);
             } else if (callAOTEntryPoint) {
                 return InterpreterStubSection.leaveInterpreter(target.getNativeEntryPoint(), target, calleeArgs);
             } else {

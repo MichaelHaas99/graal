@@ -1253,13 +1253,15 @@ def _native_junit(
         include_custom_test_groups=True,
         include_default_test_group=True,
         custom_batch=None,
-        configure_svm_test_features=False):
+        configure_svm_test_features=False,
+        additional_run_args=()):
     """
     Builds and runs native JUnit images for the selected tests.
 
     Selected tests are grouped by their effective @NativeImageBuildArgs, and each group is built
     into its own image. All groups run by default. --exclude-custom selects the default group,
-    and --custom-only selects the custom groups.
+    and --custom-only selects the custom groups. Each additional argument list runs the
+    same image again with a different runtime configuration.
     """
     build_args = build_args or []
     for key, value in get_java_properties().items():
@@ -1267,7 +1269,7 @@ def _native_junit(
 
     build_args.append('--add-exports=java.base/jdk.internal.misc=ALL-UNNAMED')
     build_args.append('--add-exports=java.base/jdk.internal.vm=ALL-UNNAMED')
-    run_args = run_args or ['--verbose']
+    runtime_configurations = [run_args or ['--verbose'], *additional_run_args]
     junit_native_dir = join(svmbuild_dir(), platform_name(), 'junit')
     mx_util.ensure_dir_exists(junit_native_dir)
     # NativeImageBuildArgs grouping can place multiple image-specific subdirectories under this root.
@@ -1320,23 +1322,23 @@ def _native_junit(
             group_image_args = ['-ea', '-esa'] + feature_args + build_args + list(group_build_args) + extra_image_args + ['--macro:junit=' + group_unittest_file] + svm_experimental_options(['-H:Path=' + group_dir])
             unittest_image = native_image(group_image_args)
             image_pattern_replacement = unittest_image + ".exe" if mx.is_windows() else unittest_image
-            group_run_args = [arg.replace('${unittest.image}', image_pattern_replacement) for arg in run_args]
-            mx.log('Running: ' + ' '.join(map(shlex.quote, [unittest_image] + group_run_args)))
-
             effective_test_classes_per_run = test_classes_per_run if test_classes_per_run else sys.maxsize
-            for classes in batched(group_tests, effective_test_classes_per_run):
-                # Run the tests with the working directory set to the image-specific directory so
-                # artifacts created with default filenames stay under the suite output and do not
-                # clash with other native-unittest image groups.
-                ret = mx.run(
-                    [unittest_image] + group_run_args + [arg for c in classes for arg in ['--run-explicit', c]],
-                    nonZeroIsFatal=False,
-                    cwd=group_dir
-                )
-                if ret != 0:
-                    failures.append((ret, classes))
+            for runtime_args in runtime_configurations:
+                group_run_args = [arg.replace('${unittest.image}', image_pattern_replacement) for arg in runtime_args]
+                mx.log('Running: ' + ' '.join(map(shlex.quote, [unittest_image] + group_run_args)))
+                for classes in batched(group_tests, effective_test_classes_per_run):
+                    # Run in the image directory so generated artifacts stay with this test group.
+                    ret = mx.run(
+                        [unittest_image] + group_run_args + [arg for c in classes for arg in ['--run-explicit', c]],
+                        nonZeroIsFatal=False,
+                        cwd=group_dir
+                    )
+                    if ret != 0:
+                        run_description = f" [runtime args: {shlex.join(group_run_args)}]" if additional_run_args else ""
+                        failures.append((ret, classes, run_description))
         if len(failures) != 0:
-            fail_descs = (f"> Test run of the following classes failed with exit code {ret}: {', '.join(classes)}" for ret, classes in failures)
+            fail_descs = (f"> Test run of the following classes failed with exit code {ret}{run_description}: {', '.join(classes)}"
+                          for ret, classes, run_description in failures)
             mx.log('Some test runs failed:\n' + '\n'.join(fail_descs))
             mx.abort(1)
     finally:
@@ -1469,7 +1471,7 @@ def _native_unittest(native_image, cmdline_args, custom_batch=None, configure_sv
 _default_native_only_junit_projects = ['com.oracle.svm.test.junit.nativeimage', 'com.oracle.svm.with.space.test']
 
 
-def _run_native_unittest(native_image, pargs, custom_batch=None, configure_svm_tests=False):
+def _run_native_unittest(native_image, pargs, custom_batch=None, configure_svm_tests=False, additional_run_args=()):
     build_args = unmask(pargs.build_args)
     if configure_svm_tests:
         build_args = _native_unittest_resource_args() + build_args
@@ -1505,6 +1507,7 @@ def _run_native_unittest(native_image, pargs, custom_batch=None, configure_svm_t
         include_default_test_group=not pargs.custom_only,
         custom_batch=custom_batch,
         configure_svm_test_features=configure_svm_tests,
+        additional_run_args=additional_run_args,
     )
 
 
@@ -4286,11 +4289,11 @@ def _debug_args():
 
 
 @mx.command(suite.name, 'native-unittest')
-def native_unittest(args):
+def native_unittest(args, additional_run_args=()):
     """Builds and runs native JUnit images, grouped by required build arguments."""
     pargs = _parse_native_unittest_args(args)
     with native_image_context() as native_image:
-        _run_native_unittest(native_image, pargs, configure_svm_tests=True)
+        _run_native_unittest(native_image, pargs, configure_svm_tests=True, additional_run_args=additional_run_args)
 
 @mx.command(suite, 'javac-image', '[image-options]')
 def javac_image(args):

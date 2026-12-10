@@ -88,10 +88,17 @@ public interface SubstrateInstalledCode {
     boolean isValid();
 
     /**
-     * Invalidates this installed code and deoptimizes all live invocations, after which both
-     * {@link #isValid} and {@link #isAlive} return {@code false}.
+     * Invalidates this installed code, after which both {@link #isValid} and {@link #isAlive}
+     * return {@code false}. Live invocations are deoptimized unless the code is retired without
+     * deoptimization.
      */
     void invalidate();
+
+    /** Whether this code is a JNI downcall stub whose active frames must run to completion. */
+    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    default boolean isJNIDowncallStub() {
+        return false;
+    }
 
     /**
      * Indicates whether the code associated with this method should be subject to profiling again

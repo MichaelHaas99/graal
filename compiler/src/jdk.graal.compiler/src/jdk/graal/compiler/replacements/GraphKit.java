@@ -101,14 +101,22 @@ public abstract class GraphKit extends CoreProvidersDelegate implements GraphBui
 
     public GraphKit(DebugContext debug, ResolvedJavaMethod stubMethod, Providers providers, Plugins graphBuilderPlugins, CompilationIdentifier compilationId, String name,
                     boolean trackNodeSourcePosition, boolean recordInlinedMethods) {
-        super(providers);
+        this(createGraph(debug, stubMethod, compilationId, name, recordInlinedMethods), stubMethod, providers, graphBuilderPlugins, trackNodeSourcePosition);
+    }
+
+    protected static StructuredGraph createGraph(DebugContext debug, ResolvedJavaMethod stubMethod, CompilationIdentifier compilationId, String name, boolean recordInlinedMethods) {
         StructuredGraph.Builder builder = new StructuredGraph.Builder(debug.getOptions(), debug).recordInlinedMethods(recordInlinedMethods).compilationId(compilationId).profileProvider(null);
         if (name != null) {
             builder.name(name);
         } else {
             builder.method(stubMethod);
         }
-        this.graph = builder.build();
+        return builder.build();
+    }
+
+    protected GraphKit(StructuredGraph graph, ResolvedJavaMethod stubMethod, Providers providers, Plugins graphBuilderPlugins, boolean trackNodeSourcePosition) {
+        super(providers);
+        this.graph = graph;
         graph.disableUnsafeAccessTracking();
         if (trackNodeSourcePosition) {
             graph.setTrackNodeSourcePosition();

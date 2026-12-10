@@ -25,6 +25,7 @@
 package com.oracle.svm.core.jni;
 
 import org.graalvm.word.PointerBase;
+import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.core.jni.access.JNINativeLinkage;
 import com.oracle.svm.core.jni.headers.JNIEnvironment;
@@ -63,6 +64,24 @@ public final class JNIMethodSupport {
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     public static Object unboxHandle(JNIObjectHandle handle) {
         return JNIObjectHandles.getObject(handle);
+    }
+
+    public static long rawNativeCallAddress(JNINativeLinkage linkage) {
+        return nativeCallAddress(linkage).rawValue();
+    }
+
+    public static long rawEnvironment() {
+        return environment().rawValue();
+    }
+
+    public static long boxObjectInRawLocalHandle(Object obj) {
+        return boxObjectInLocalHandle(obj).rawValue();
+    }
+
+    /** Runtime-compiled native calls return handles as raw machine words. */
+    @Uninterruptible(reason = "Must not throw any exceptions while a JNI local frame is active.")
+    public static Object unboxRawHandle(long handle) {
+        return unboxHandle((JNIObjectHandle) Word.pointer(handle));
     }
 
     @Uninterruptible(reason = "Must not throw any exceptions.")

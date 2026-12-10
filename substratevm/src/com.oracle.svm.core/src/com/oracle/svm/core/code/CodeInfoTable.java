@@ -24,8 +24,6 @@
  */
 package com.oracle.svm.core.code;
 
-import static com.oracle.svm.core.deopt.Deoptimizer.Options.LazyDeoptimization;
-
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
@@ -235,13 +233,7 @@ public class CodeInfoTable {
             CodeInfo info = CodeInfoAccess.convert(untetheredInfo, tether);
             // Multiple threads could trigger this method - only the first one must do something.
             if (CodeInfoAccess.isAlive(info)) {
-                invalidateCodeAtSafepoint0(info);
-            }
-            // If lazy deoptimization is enabled, the CodeInfo will not be removed immediately.
-            if (LazyDeoptimization.getValue()) {
-                assert CodeInfoAccess.getState(info) == CodeInfo.STATE_NON_ENTRANT;
-            } else {
-                assert CodeInfoAccess.getState(info) == CodeInfo.STATE_REMOVED_FROM_CODE_CACHE;
+                invalidateCodeAtSafepoint0(info, installedCode);
             }
         } finally {
             CodeInfoAccess.releaseTether(untetheredInfo, tether);
@@ -249,10 +241,9 @@ public class CodeInfoTable {
     }
 
     @Uninterruptible(reason = "Wrap the now safe call to interruptibly retrieve InstalledCode.", calleeMustBe = false)
-    private static void invalidateCodeAtSafepoint0(CodeInfo info) {
+    private static void invalidateCodeAtSafepoint0(CodeInfo info, SubstrateInstalledCode installedCode) {
         VMOperation.guaranteeInProgressAtSafepoint("Must be at a safepoint");
-        RuntimeCodeCache codeCache = getRuntimeCodeCache();
-        codeCache.invalidateMethod(info);
+        getRuntimeCodeCache().invalidateMethod(info, !installedCode.isJNIDowncallStub());
     }
 
     @RestrictHeapAccess(access = Access.NO_ALLOCATION, reason = "Called by the GC")

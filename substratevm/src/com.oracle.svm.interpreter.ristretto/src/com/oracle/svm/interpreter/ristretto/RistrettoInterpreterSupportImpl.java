@@ -168,6 +168,9 @@ final class RistrettoInterpreterSupportImpl implements RistrettoInterpreterSuppo
          */
         InterpreterResolvedJavaMethod interpretedMethod = rMethod.getInterpreterMethod();
         int flags = FrameSourceInfo.MethodFlags.computeSourceMethodFlags(interpretedMethod.getModifiers(), interpretedMethod.isHidden(), interpretedMethod.isLambdaFormCompiled());
+        if (interpretedMethod.isNative()) {
+            return InterpreterFrameSourceInfo.forNativeMethod(interpretedMethod, null, flags);
+        }
         return InterpreterFrameSourceInfo.forInterpretedMethod(interpretedMethod, frameInfo.getBci(), flags);
     }
 
@@ -190,7 +193,9 @@ final class RistrettoInterpreterSupportImpl implements RistrettoInterpreterSuppo
         }
         log.character('(');
         String sourceFileName = interpretedMethod.getDeclaringClass().getSourceFileName();
-        if (sourceFileName != null) {
+        if (interpretedMethod.isNative()) {
+            log.string("Native Method");
+        } else if (sourceFileName != null) {
             log.string(sourceFileName);
             if (lineNumber >= 0) {
                 log.character(':').signed(lineNumber);

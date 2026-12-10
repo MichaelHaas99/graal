@@ -180,10 +180,10 @@ public interface RistrettoInterpreterSupport {
     boolean isJITXCompEnabled();
 
     /**
-     * Attempts to compile a runtime-loaded bytecode method before its first interpreter entry when
+     * Attempts to compile a runtime-loaded bytecode or JNI method before its first interpreter entry when
      * {@code -Xcomp} is enabled.
      *
-     * @param method the runtime-loaded bytecode method to compile
+     * @param method the runtime-loaded method to compile
      * @return the resulting installed code, or {@code null} if the method is not compiled
      */
     SubstrateInstalledCode compileImmediatelyForXComp(InterpreterResolvedJavaMethod method);

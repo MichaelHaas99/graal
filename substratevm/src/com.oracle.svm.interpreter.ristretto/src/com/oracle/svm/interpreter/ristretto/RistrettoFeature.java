@@ -37,6 +37,8 @@ import com.oracle.svm.core.ParsingReason;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.graal.meta.InterpreterExecutionOffsets;
+import com.oracle.svm.core.jni.JNIMethodSupport;
+import com.oracle.svm.core.jni.access.JNINativeLinkage;
 import com.oracle.svm.core.meta.MethodRefSupport;
 import com.oracle.svm.core.methodhandles.RuntimeCallSiteTargetSupport;
 import com.oracle.svm.graal.hosted.DeoptimizationFeature;
@@ -144,6 +146,16 @@ public final class RistrettoFeature implements InternalFeature {
     public void beforeAnalysis(BeforeAnalysisAccess a) {
         FeatureImpl.BeforeAnalysisAccessImpl access = (FeatureImpl.BeforeAnalysisAccessImpl) a;
         preserveBytecodeSupport.beforeAnalysis(access);
+        for (Method helper : List.of(
+                        ReflectionUtil.lookupMethod(JNIMethodSupport.class, "rawNativeCallAddress", JNINativeLinkage.class),
+                        ReflectionUtil.lookupMethod(JNIMethodSupport.class, "rawEnvironment"),
+                        ReflectionUtil.lookupMethod(JNIMethodSupport.class, "nativeCallPrologue"),
+                        ReflectionUtil.lookupMethod(JNIMethodSupport.class, "boxObjectInRawLocalHandle", Object.class),
+                        ReflectionUtil.lookupMethod(JNIMethodSupport.class, "unboxRawHandle", long.class),
+                        ReflectionUtil.lookupMethod(JNIMethodSupport.class, "nativeCallEpilogue", int.class),
+                        ReflectionUtil.lookupMethod(JNIMethodSupport.class, "rethrowPendingException"))) {
+            access.registerAsRoot(helper, true, "Callable from Ristretto JNI downcall stubs");
+        }
         RistrettoUtils.forcePreserveType(access.getBigBang(), RistrettoDirectives.class);
         RistrettoUtils.forcePreserveType(access.getBigBang(), RistrettoOSRSupport.class);
         RistrettoOptions.configureCallSiteTargetValueAssumptions();

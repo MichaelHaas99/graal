@@ -809,7 +809,7 @@ public abstract class InterpreterStubSection {
 
         if (interpreterMethod.isNative() && interpreterMethod instanceof CremaResolvedJavaMethod) {
             try {
-                return Interpreter.JNIDowncallRoot.execute(interpreterMethod, args);
+                return callJNIDowncall(interpreterMethod, args);
             } catch (Throwable t) {
                 throw uncheckedThrow(t);
             }
@@ -1370,6 +1370,34 @@ public abstract class InterpreterStubSection {
             return Word.nullPointer();
         }
         return RistrettoInterpreterSupport.singleton().getInstalledCodeEntryPoint(interpreterMethod);
+    }
+
+    /**
+     * Checks installed code before falling back to the interpreter. The entry-point load and
+     * transfer must stay in the same uninterruptible region.
+     */
+    @Uninterruptible(reason = REASON_DEOPT_INSTALLED_CODE)
+    public static Object callJNIDowncall(InterpreterResolvedJavaMethod method, Object[] args) throws Throwable {
+        CFunctionPointer entry = getOrCompileEntryPoint(method, false);
+        if (entry.isNull() && SubstrateOptions.useRistretto()) {
+            profileJNIDowncallInterruptibly(method);
+            // In blocking mode, profiling may have installed the stub for this call.
+            entry = getInstalledCodeEntryPoint(method);
+        }
+        if (entry.isNonNull()) {
+            return leaveInterpreter(entry, method, args);
+        }
+        return callJNIDowncallInterruptibly(method, args);
+    }
+
+    @Uninterruptible(reason = "Switch to interruptible compilation profiling.", calleeMustBe = false)
+    private static void profileJNIDowncallInterruptibly(InterpreterResolvedJavaMethod method) {
+        RistrettoInterpreterSupport.singleton().profileMethodEntry(method);
+    }
+
+    @Uninterruptible(reason = "No compiled entry was selected, so it is safe to enter the interruptible JNI root.", calleeMustBe = false)
+    private static Object callJNIDowncallInterruptibly(InterpreterResolvedJavaMethod method, Object[] args) throws Throwable {
+        return Interpreter.JNIDowncallRoot.execute(method, args);
     }
 
     @Uninterruptible(reason = REASON_DEOPT_INSTALLED_CODE)

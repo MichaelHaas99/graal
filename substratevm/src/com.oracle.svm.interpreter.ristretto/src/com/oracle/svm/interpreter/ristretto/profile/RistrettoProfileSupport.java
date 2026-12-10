@@ -183,11 +183,11 @@ public class RistrettoProfileSupport {
     }
 
     /**
-     * Attempts to compile a runtime-loaded bytecode method before its first interpreter entry when
+     * Attempts to compile a runtime-loaded bytecode or JNI method before its first interpreter entry when
      * Xcomp is enabled. Xcomp may force only the method's first invocation-entry compilation claim;
      * after that claim, ordinary interpreter profiling controls later compilation. Compilation is
      * skipped when runtime compilation or root compilation is disabled, the method is outside
-     * {@code JITCompileOnly}, or the method has no compiler-visible bytecodes. The returned code is
+     * {@code JITCompileOnly}, or the method has neither compiler-visible bytecodes nor a JNI downcall. The returned code is
      * only a success signal; the caller must re-read the current entry point in an uninterruptible
      * context before entering it.
      */
@@ -196,7 +196,7 @@ public class RistrettoProfileSupport {
         if (!RistrettoOptions.JITXComp.getValue()) {
             return null;
         }
-        if (!RistrettoOptions.isCompilationEnabled() || !(iMethod instanceof CremaResolvedJavaMethodImpl) || !iMethod.hasBytecodes() || !isInvocationEntryCompilationAllowed(iMethod)) {
+        if (!RistrettoOptions.isCompilationEnabled() || !(iMethod instanceof CremaResolvedJavaMethodImpl) || !(iMethod.hasBytecodes() || iMethod.isNative()) || !isInvocationEntryCompilationAllowed(iMethod)) {
             return null;
         }
 
@@ -239,7 +239,7 @@ public class RistrettoProfileSupport {
 
     @AlwaysInline("Inline the counter update, not the compilation submission path")
     private static MethodProfile methodEntryInterpretedCase(InterpreterResolvedJavaMethod iMethod, RistrettoMethod rMethod) {
-        if (RistrettoOptions.JITXComp.getValue() && rMethod.getCompilationAttempts() == 0) {
+        if (!iMethod.isNative() && RistrettoOptions.JITXComp.getValue() && rMethod.getCompilationAttempts() == 0) {
             trace(RistrettoOptions.JITTraceCompilationQueuing, "[Ristretto Compile Queue]Skipping invocation counting in Xcomp mode for %s%n", iMethod);
         } else {
             long count = rMethod.incrementInvocationCount();

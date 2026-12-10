@@ -31,6 +31,7 @@ import org.graalvm.collections.EconomicMap;
 import com.oracle.svm.core.deopt.SubstrateInstalledCode;
 import com.oracle.svm.graal.meta.SubstrateInstalledCodeImpl;
 import com.oracle.svm.interpreter.ristretto.meta.RistrettoMethod;
+import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.util.VMError;
 
 import jdk.vm.ci.code.site.Infopoint;
@@ -44,6 +45,7 @@ import jdk.vm.ci.meta.ResolvedJavaMethod;
 public class RistrettoInstalledCode extends SubstrateInstalledCodeImpl {
     /** Runtime method that owns this installed code. */
     private final RistrettoMethod rMethod;
+    private final boolean jniDowncallStub;
     /** Infopoints indexed by their code offset from the installation start. */
     private final EconomicMap<Integer, Infopoint> relativeIpToInfopoint;
     /** Speculation log shared with recompilations of the owning method. */
@@ -68,6 +70,7 @@ public class RistrettoInstalledCode extends SubstrateInstalledCodeImpl {
     public RistrettoInstalledCode(RistrettoMethod rMethod, EconomicMap<Integer, Infopoint> relativeIpToInfopoint, RistrettoSpeculationLog speculationLog) {
         super(rMethod);
         this.rMethod = rMethod;
+        this.jniDowncallStub = rMethod.isNative();
         VMError.guarantee(relativeIpToInfopoint != null, "relativeIpToInfopoint must be precomputed");
         VMError.guarantee(speculationLog != null, "speculationLog must be provided");
         this.relativeIpToInfopoint = relativeIpToInfopoint;
@@ -94,6 +97,12 @@ public class RistrettoInstalledCode extends SubstrateInstalledCodeImpl {
     @Override
     public RistrettoSpeculationLog getSpeculationLog() {
         return speculationLog;
+    }
+
+    @Override
+    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    public boolean isJNIDowncallStub() {
+        return jniDowncallStub;
     }
 
     /** Invalidates this code and applies a pending reprofiling request if it is still current. */

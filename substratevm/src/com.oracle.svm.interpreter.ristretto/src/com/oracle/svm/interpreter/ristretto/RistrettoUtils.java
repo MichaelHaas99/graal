@@ -44,15 +44,21 @@ import org.graalvm.nativeimage.impl.RuntimeReflectionSupport;
 import org.graalvm.word.impl.Word;
 
 import com.oracle.graal.pointsto.BigBang;
+import com.oracle.graal.pointsto.infrastructure.ResolvedSignature;
 import com.oracle.svm.core.code.CodeInfoEncoder;
-import com.oracle.svm.core.deopt.RuntimeAssumptionSupport;
 import com.oracle.svm.core.deopt.RuntimeAssumptionSupport.DependentAttachment;
+import com.oracle.svm.core.deopt.RuntimeAssumptionSupport;
 import com.oracle.svm.core.deopt.SubstrateSpeculationLog;
 import com.oracle.svm.core.graal.code.SubstrateCompilationIdentifier;
 import com.oracle.svm.core.graal.code.SubstrateCompilationResult;
+import com.oracle.svm.core.graal.lir.VerifyCFunctionReferenceMapsLIRPhase;
 import com.oracle.svm.core.graal.meta.RuntimeConfiguration;
 import com.oracle.svm.core.graal.meta.SubstrateReplacements;
+import com.oracle.svm.core.graal.replacements.JNIDowncallGraph;
+import com.oracle.svm.core.graal.replacements.SubstrateGraphKit;
 import com.oracle.svm.core.hub.DynamicHubUtils;
+import com.oracle.svm.core.hub.crema.CremaResolvedJavaMethod;
+import com.oracle.svm.core.jni.JNIMethodSupport;
 import com.oracle.svm.core.methodhandles.RuntimeCallSiteTargetSupport;
 import com.oracle.svm.graal.RuntimeCompilationSupport;
 import com.oracle.svm.graal.SubstrateGraalUtils;
@@ -77,8 +83,8 @@ import com.oracle.svm.interpreter.ristretto.compile.RistrettoInstalledCode;
 import com.oracle.svm.interpreter.ristretto.compile.RistrettoMethodHandleWithExceptionPlugin;
 import com.oracle.svm.interpreter.ristretto.compile.RistrettoNoDeoptPhase;
 import com.oracle.svm.interpreter.ristretto.compile.RistrettoOnStackReplacementPhase;
-import com.oracle.svm.interpreter.ristretto.compile.RistrettoSpeculationLog;
 import com.oracle.svm.interpreter.ristretto.compile.RistrettoSpeculationLog.CompilationSpeculationLog;
+import com.oracle.svm.interpreter.ristretto.compile.RistrettoSpeculationLog;
 import com.oracle.svm.interpreter.ristretto.meta.RistrettoField;
 import com.oracle.svm.interpreter.ristretto.meta.RistrettoMetaAccess;
 import com.oracle.svm.interpreter.ristretto.meta.RistrettoMethod;
@@ -108,6 +114,7 @@ import jdk.graal.compiler.lir.asm.CompilationResultBuilderFactory;
 import jdk.graal.compiler.lir.phases.LIRSuites;
 import jdk.graal.compiler.nodes.GraphState;
 import jdk.graal.compiler.nodes.StructuredGraph;
+import jdk.graal.compiler.nodes.ValueNode;
 import jdk.graal.compiler.nodes.graphbuilderconf.GraphBuilderConfiguration;
 import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugins;
 import jdk.graal.compiler.nodes.spi.CoreProviders;
@@ -133,9 +140,9 @@ import jdk.graal.compiler.vector.replacements.VectorIntrinsics;
 import jdk.vm.ci.code.InstalledCode;
 import jdk.vm.ci.code.site.Infopoint;
 import jdk.vm.ci.meta.Assumptions.Assumption;
+import jdk.vm.ci.meta.Assumptions.CallSiteTargetValue;
 import jdk.vm.ci.meta.Assumptions.ConcreteMethod;
 import jdk.vm.ci.meta.Assumptions.ConcreteSubtype;
-import jdk.vm.ci.meta.Assumptions.CallSiteTargetValue;
 import jdk.vm.ci.meta.Assumptions.LeafType;
 import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.ResolvedJavaField;
@@ -419,7 +426,8 @@ public class RistrettoUtils {
                     RistrettoProfileReplay profiles, Predicate<SubstrateInstalledCodeImpl> publish) {
         RistrettoSpeculationLog methodSpeculationLog = rMethod.getSubstrateSpeculationLog();
         CompilationSpeculationLog compilationSpeculationLog = methodSpeculationLog.createCompilationLog();
-        boolean useDeoptimization = RistrettoOptions.useDeoptimization();
+        // Native roots have no bytecodes that a deoptimized activation could resume.
+        boolean useDeoptimization = RistrettoOptions.useDeoptimization() && !rMethod.isNative();
         CompilationResult compilationResult = doCompile(debug, runtimeConfiguration, RuntimeCompilationSupport.getLIRSuites(), rMethod, entryBCI, compilationSpeculationLog,
                         useDeoptimization ? StructuredGraph.AllowAssumptions.YES : StructuredGraph.AllowAssumptions.NO, profiles);
         if (useDeoptimization && hasUnsupportedRuntimeAssumption(compilationResult)) {
@@ -760,16 +768,16 @@ public class RistrettoUtils {
                     assert graph != null;
                     boolean replay = profiles != null;
                     GraphBuilderConfiguration configuration = RistrettoCompilationManager.getGraphBuilderConfiguration(options);
-                    PhaseSuite<HighTierContext> graphBuilderSuite = ristrettoGraphBuilderSuite(entryBCI, replay, configuration);
+                    boolean nativeRoot = ristrettoMethod.isNative();
+                    PhaseSuite<HighTierContext> graphBuilderSuite = nativeRoot ? null : ristrettoGraphBuilderSuite(entryBCI, replay, configuration);
                     suites = preparePrivateSuitesForRistretto(RuntimeCompilationSupport.getMatchingSuitesForGraph(graph), options);
                     if (TestingBackdoor.shouldRememberGraph()) {
                         TestingBackdoor.installLastGraphThieves(suites, graph);
                     }
                     graph.getDebug().dump(DebugContext.VERY_DETAILED_LEVEL, graph, "After parsing ");
-                    OptimisticOptimizations optimisticOpts = getOptimisticOptimizations(ristrettoMethod, graph.getProfileProvider(), debug.getOptions());
-                    if (!RistrettoOptions.useDeoptimization()) {
-                        optimisticOpts = OptimisticOptimizations.NONE;
-                    }
+                    OptimisticOptimizations optimisticOpts = !nativeRoot && RistrettoOptions.useDeoptimization()
+                                    ? getOptimisticOptimizations(ristrettoMethod, graph.getProfileProvider(), options)
+                                    : OptimisticOptimizations.NONE;
                     final Backend backend = runtimeConfig.lookupBackend(method);
                     SubstrateCompilationResult result = new SubstrateCompilationResult(graph.compilationId(), method.format("%H.%n(%p)"));
                     result.setEntryBCI(entryBCI);
@@ -787,6 +795,16 @@ public class RistrettoUtils {
 
                     substrateReplacements.setProviders(providers);
 
+                    LIRSuites compilationLIRSuites = lirSuites;
+                    if (nativeRoot) {
+                        if (profileReplay != null) {
+                            // Replay requires a root profile even when no bytecode is parsed.
+                            profileProvider.getProfilingInfo(null, ristrettoMethod, true, false);
+                        }
+                        compilationLIRSuites = lirSuites.copy();
+                        compilationLIRSuites.getFinalCodeAnalysisStage().appendPhase(new VerifyCFunctionReferenceMapsLIRPhase());
+                        buildJNIDowncallGraph(ristrettoMethod, providers, configuration, graph);
+                    }
                     GraalCompiler.compile(new GraalCompiler.Request<>(graph,
                                     method,
                                     providers,
@@ -795,7 +813,7 @@ public class RistrettoUtils {
                                     optimisticOpts,
                                     null,
                                     suites,
-                                    lirSuites,
+                                    compilationLIRSuites,
                                     result,
                                     CompilationResultBuilderFactory.Default,
                                     false));
@@ -937,6 +955,35 @@ public class RistrettoUtils {
             suite.appendPhase(new RistrettoOnStackReplacementPhase());
         }
         return suite;
+    }
+
+    private static void buildJNIDowncallGraph(RistrettoMethod method, Providers providers, GraphBuilderConfiguration configuration, StructuredGraph graph) {
+        var nativeMethod = (CremaResolvedJavaMethod) method.getInterpreterMethod();
+        var kit = new SubstrateGraphKit(graph, method, providers, configuration.getPlugins(), false);
+        RistrettoType helperType = (RistrettoType) kit.getMetaAccess().lookupJavaType(JNIMethodSupport.class);
+        var downcall = new JNIDowncallGraph(kit, name -> lookupJNIHelper(helperType, name));
+        ValueNode address = downcall.resolveCallAddress(kit.createObject(nativeMethod.getJNINativeLinkage()));
+        ValueNode receiverOrClass = method.isStatic() ? kit.createObject(method.getInterpreterMethod().getDeclaringClass().getJavaClass()) : kit.getInitialArguments().getFirst();
+        // Keep the interpreter's handling of reference results.
+        downcall.build(method, address, receiverOrClass, method.isSynchronized() ? receiverOrClass : null, ResolvedSignature::fromList, value -> value);
+    }
+
+    private static ResolvedJavaMethod lookupJNIHelper(RistrettoType type, String name) {
+        // The interpreter signatures leave reference types unresolved, including Word types.
+        // Resolve the ABI-sensitive helpers to entry points that explicitly take or return longs.
+        String targetName = switch (name) {
+            case "nativeCallAddress" -> "rawNativeCallAddress";
+            case "environment" -> "rawEnvironment";
+            case "boxObjectInLocalHandle" -> "boxObjectInRawLocalHandle";
+            case "unboxHandle" -> "unboxRawHandle";
+            default -> name;
+        };
+        for (InterpreterResolvedJavaMethod target : type.getInterpreterType().getDeclaredMethods(false)) {
+            if (target.isStatic() && target.getName().equals(targetName)) {
+                return RistrettoMethod.getOrCreate(target);
+            }
+        }
+        throw GraalError.shouldNotReachHere("JNI downcall helper is missing from interpreter metadata: " + targetName);
     }
 
     private static GraphBuilderPhase createRistrettoGraphBuilder(GraphBuilderConfiguration gpc) {
