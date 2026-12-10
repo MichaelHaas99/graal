@@ -130,22 +130,6 @@ public class JNIGraphKit extends HostedGraphKit {
         return createInvokeWithExceptionAndUnwind(findMethod(JNIMethodSupport.class, name, true), InvokeKind.Static, getFrameState(), bci(), args);
     }
 
-    public InvokeWithExceptionNode invokeNativeCallAddress(ValueNode linkage) {
-        return createStaticInvoke("nativeCallAddress", linkage);
-    }
-
-    public InvokeWithExceptionNode invokeNativeCallPrologue() {
-        return createStaticInvoke("nativeCallPrologue");
-    }
-
-    public void invokeNativeCallEpilogue(ValueNode handleFrame) {
-        createStaticInvoke("nativeCallEpilogue", handleFrame);
-    }
-
-    public InvokeWithExceptionNode invokeEnvironment() {
-        return createStaticInvoke("environment");
-    }
-
     public InvokeWithExceptionNode invokeBoxObjectInLocalHandle(ValueNode obj) {
         return createStaticInvoke("boxObjectInLocalHandle", obj);
     }
@@ -200,10 +184,6 @@ public class JNIGraphKit extends HostedGraphKit {
 
     public InvokeWithExceptionNode invokeGetAndClearPendingException() {
         return createStaticInvoke("getAndClearPendingException");
-    }
-
-    public void invokeRethrowPendingException() {
-        createStaticInvoke("rethrowPendingException");
     }
 
     public void invokeJNIEnterIsolate(ValueNode env) {

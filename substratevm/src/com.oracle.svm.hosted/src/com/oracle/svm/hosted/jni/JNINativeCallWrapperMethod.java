@@ -25,8 +25,6 @@
 package com.oracle.svm.hosted.jni;
 
 import java.lang.reflect.Modifier;
-import java.util.ArrayList;
-import java.util.List;
 
 import com.oracle.graal.pointsto.infrastructure.ResolvedSignature;
 import com.oracle.graal.pointsto.infrastructure.WrappedJavaMethod;
@@ -35,21 +33,15 @@ import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.graal.pointsto.meta.HostedProviders;
 import com.oracle.svm.core.graal.code.CGlobalDataInfo;
 import com.oracle.svm.core.graal.nodes.CGlobalDataLoadAddressNode;
-import com.oracle.svm.core.jni.headers.JNIEnvironment;
-import com.oracle.svm.core.jni.headers.JNIObjectHandle;
-import com.oracle.svm.core.thread.VMThreads.StatusSupport;
+import com.oracle.svm.core.graal.replacements.JNIDowncallGraph;
+import com.oracle.svm.core.jni.JNIMethodSupport;
 import com.oracle.svm.guest.staging.c.CGlobalDataFactory;
 import com.oracle.svm.hosted.c.CGlobalDataFeature;
 
 import jdk.graal.compiler.debug.DebugContext;
 import jdk.graal.compiler.nodes.ConstantNode;
-import jdk.graal.compiler.nodes.InvokeWithExceptionNode;
 import jdk.graal.compiler.nodes.StructuredGraph;
 import jdk.graal.compiler.nodes.ValueNode;
-import jdk.graal.compiler.nodes.java.MonitorEnterNode;
-import jdk.graal.compiler.nodes.java.MonitorExitNode;
-import jdk.graal.compiler.nodes.java.MonitorIdNode;
-import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.LineNumberTable;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 
@@ -100,102 +92,24 @@ class JNINativeCallWrapperMethod extends AbstractJNINativeCallWrapperMethod {
     public StructuredGraph buildGraph(DebugContext debug, AnalysisMethod method, HostedProviders providers, Purpose purpose) {
         JNIGraphKit kit = new JNIGraphKit(debug, providers, method);
 
+        var downcall = new JNIDowncallGraph(kit, name -> kit.findMethod(JNIMethodSupport.class, name, true));
         ValueNode callAddress;
         if (linkage.isBuiltInFunction()) {
             CGlobalDataInfo builtinAddress = linkage.getOrCreateBuiltInAddress(symbolName -> CGlobalDataFeature.singleton().registerAsAccessedOrGet(CGlobalDataFactory.forSymbol(symbolName)));
             callAddress = kit.unique(new CGlobalDataLoadAddressNode(builtinAddress));
         } else {
-            callAddress = kit.invokeNativeCallAddress(kit.createObject(linkage));
+            callAddress = downcall.resolveCallAddress(kit.createObject(linkage));
         }
 
-        List<ValueNode> javaArguments = kit.getInitialArguments();
-
-        /*
-         * Acquire the lock upfront because when in a virtual thread, contention could cause
-         * migration to a different carrier thread with a different JNI environment and local handle
-         * set before the native call.
-         */
+        ValueNode receiverOrClass = method.isStatic()
+                        ? ConstantNode.forConstant(kit.getConstantReflection().asJavaClass(method.getDeclaringClass()), kit.getMetaAccess(), kit.getGraph())
+                        : kit.getInitialArguments().getFirst();
+        ValueNode monitor = null;
         if (getOriginal().isSynchronized()) {
-            ValueNode monitorObject;
-            if (method.isStatic()) {
-                JavaConstant hubConstant = (JavaConstant) kit.getConstantReflection().asObjectHub(method.getDeclaringClass());
-                monitorObject = ConstantNode.forConstant(hubConstant, kit.getMetaAccess(), kit.getGraph());
-            } else {
-                monitorObject = kit.maybeCreateExplicitNullCheck(javaArguments.get(0));
-            }
-            MonitorIdNode monitorId = kit.getGraph().add(new MonitorIdNode(kit.getFrameState().lockDepth(false)));
-            MonitorEnterNode monitorEnter = kit.append(new MonitorEnterNode(monitorObject, monitorId));
-            kit.getFrameState().pushLock(monitorEnter.object(), monitorEnter.getMonitorId());
-            monitorEnter.setStateAfter(kit.getFrameState().create(kit.bci(), monitorEnter));
+            monitor = method.isStatic() ? receiverOrClass : kit.maybeCreateExplicitNullCheck(receiverOrClass);
         }
 
-        ValueNode environment = kit.invokeEnvironment();
-
-        /* After the JNI prologue, we must not invoke methods that may throw an exception. */
-        InvokeWithExceptionNode handleFrame = kit.invokeNativeCallPrologue();
-
-        AnalysisType javaReturnType = method.getSignature().getReturnType();
-        List<AnalysisType> javaArgumentTypes = method.toParameterList();
-
-        List<ValueNode> jniArguments = new ArrayList<>(2 + javaArguments.size());
-        List<AnalysisType> jniArgumentTypes = new ArrayList<>(2 + javaArguments.size());
-        AnalysisType environmentType = kit.getMetaAccess().lookupJavaType(JNIEnvironment.class);
-        AnalysisType objectHandleType = kit.getMetaAccess().lookupJavaType(JNIObjectHandle.class);
-        jniArguments.add(environment);
-        jniArgumentTypes.add(environmentType);
-        if (method.isStatic()) {
-            JavaConstant clazz = kit.getConstantReflection().asJavaClass(method.getDeclaringClass());
-            ConstantNode clazzNode = ConstantNode.forConstant(clazz, kit.getMetaAccess(), kit.getGraph());
-            /* Thrown exceptions may cause a memory leak, see GR-54276. */
-            ValueNode box = kit.invokeBoxObjectInLocalHandle(clazzNode);
-            jniArguments.add(box);
-            jniArgumentTypes.add(objectHandleType);
-        }
-        for (int i = 0; i < javaArguments.size(); i++) {
-            ValueNode arg = javaArguments.get(i);
-            AnalysisType argType = javaArgumentTypes.get(i);
-            if (argType.getJavaKind().isObject()) {
-                ValueNode obj = javaArguments.get(i);
-                /* Thrown exceptions may cause a memory leak, see GR-54276. */
-                arg = kit.invokeBoxObjectInLocalHandle(obj);
-                argType = objectHandleType;
-            }
-            jniArguments.add(arg);
-            jniArgumentTypes.add(argType);
-        }
-        assert jniArguments.size() == jniArgumentTypes.size();
-        AnalysisType jniReturnType = javaReturnType;
-        if (jniReturnType.getJavaKind().isObject()) {
-            jniReturnType = objectHandleType;
-        }
-
-        kit.getFrameState().clearLocals();
-
-        var jniSignature = ResolvedSignature.fromList(jniArgumentTypes, jniReturnType);
-        ValueNode returnValue = kit.createCFunctionCall(callAddress, jniArguments, jniSignature, StatusSupport.STATUS_IN_NATIVE, false);
-
-        if (getOriginal().isSynchronized()) {
-            MonitorIdNode monitorId = kit.getFrameState().peekMonitorId();
-            ValueNode monitorObject = kit.getFrameState().popLock();
-            MonitorExitNode monitorExit = kit.append(new MonitorExitNode(monitorObject, monitorId, null));
-            monitorExit.setStateAfter(kit.getFrameState().create(kit.bci(), monitorExit));
-        }
-
-        if (javaReturnType.getJavaKind().isObject()) {
-            /*
-             * Must be invoked before the handles are destroyed in the epilogue. Thrown exceptions
-             * may cause a memory leak, see GR-54276.
-             */
-            returnValue = kit.invokeUnboxHandle(returnValue);
-        }
-        kit.invokeNativeCallEpilogue(handleFrame);
-        kit.invokeRethrowPendingException();
-        if (javaReturnType.getJavaKind().isObject()) {
-            // Just before return to always run the epilogue and never suppress a pending exception
-            returnValue = kit.checkObjectType(returnValue, javaReturnType, false);
-        }
-        kit.createReturn(returnValue, javaReturnType.getJavaKind());
-
-        return kit.finalizeGraph();
+        AnalysisType returnType = method.getSignature().getReturnType();
+        return downcall.build(method, callAddress, receiverOrClass, monitor, ResolvedSignature::fromList, value -> kit.checkObjectType(value, returnType, false));
     }
 }
