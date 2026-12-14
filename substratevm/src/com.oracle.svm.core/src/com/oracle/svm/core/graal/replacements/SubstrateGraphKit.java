@@ -177,14 +177,8 @@ public class SubstrateGraphKit extends GraphKit {
     }
 
     public ValueNode createCFunctionCall(ValueNode targetAddress, List<ValueNode> args, Signature signature, int newThreadStatus, boolean emitDeoptTarget) {
-        return createCFunctionCallWithCapture(targetAddress, args, signature, newThreadStatus, emitDeoptTarget, SubstrateCallingConventionKind.Native.toType(true),
-                        null, null, null);
-    }
-
-    public ValueNode createCFunctionCallWithCapture(ValueNode targetAddress, List<ValueNode> args, Signature signature, int newThreadStatus, boolean emitDeoptTarget,
-                    CallingConvention.Type convention, ForeignCallDescriptor captureFunction, ValueNode statesToCapture, ValueNode captureBuffer) {
         return createCFunctionCallWithCapture(targetAddress, args, signature.toParameterTypes(null), signature.getReturnType(null), newThreadStatus, emitDeoptTarget,
-                        convention, captureFunction, statesToCapture, captureBuffer);
+                        SubstrateCallingConventionKind.Native.toType(true), null, null, null);
     }
 
     public ValueNode createCFunctionCallWithCapture(ValueNode targetAddress, List<ValueNode> args, JavaType[] parameterTypes, JavaType returnType, int newThreadStatus,
