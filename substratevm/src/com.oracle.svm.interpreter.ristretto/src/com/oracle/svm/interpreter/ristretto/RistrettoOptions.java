@@ -78,6 +78,9 @@ public class RistrettoOptions {
     @Option(help = "Number of invocations before compilation is triggered on a method.")//
     public static final RuntimeOptionKey<Integer> JITCompilerInvocationThreshold = new RuntimeOptionKey<>(1000);
 
+    @Option(help = "Calls to a foreign downcall shape before JIT compilation. Zero disables compilation of downcall stubs.")//
+    public static final RuntimeOptionKey<Integer> JITDowncallInvocationThreshold = new RuntimeOptionKey<>(1000, NON_NEGATIVE, null);
+
     @Option(help = "Use on-stack replacement to enter runtime-compiled Ristretto code from interpreted loops. Can only be configured during startup.")//
     public static final RuntimeOptionKey<Boolean> JITUseOnStackReplacement = new RuntimeOptionKey<>(true, Immutable);
 

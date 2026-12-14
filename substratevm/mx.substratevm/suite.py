@@ -943,9 +943,9 @@ suite = {
             "subDir": "src",
             "sourceDirs": ["src"],
             "dependencies": [
-                "com.oracle.svm.hosted",
                 "com.oracle.svm.configure",
-                "com.oracle.svm.core.foreign"
+                "com.oracle.svm.interpreter.ristretto",
+                "com.oracle.svm.core.foreign",
             ],
             "distDependencies": [
                 "SVM_CONFIGURE"

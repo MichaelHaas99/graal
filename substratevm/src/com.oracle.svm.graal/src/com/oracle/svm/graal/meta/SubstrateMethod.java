@@ -174,6 +174,16 @@ public class SubstrateMethod implements SharedRuntimeMethod {
         this.imageCodeInfo = imageCodeInfo;
     }
 
+    /** Initializes metadata for a graph-built runtime stub with no bytecode or deopt target. */
+    protected SubstrateMethod(String name, SubstrateType declaringClass, SubstrateSignature signature, boolean uninterruptible) {
+        this(makeFlag(uninterruptible, FLAG_BIT_UNINTERRUPTIBLE) | makeFlag(!uninterruptible, FLAG_BIT_NEEDS_SAFEPOINT_CHECK), null, Modifier.STATIC, name,
+                        name.hashCode(), null);
+        this.declaringClass = declaringClass;
+        this.signature = signature;
+        this.encodedGraphStartOffset = -1;
+        this.vTableIndex = -1;
+    }
+
     private static int makeFlag(boolean value, int flagBit) {
         return value ? 1 << flagBit : 0;
     }

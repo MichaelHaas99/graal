@@ -34,6 +34,7 @@ import org.graalvm.nativeimage.c.struct.SizeOf;
 import org.graalvm.nativeimage.impl.InternalPlatform;
 import org.graalvm.word.LocationIdentity;
 
+import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.graal.meta.RuntimeConfiguration;
@@ -288,7 +289,7 @@ class CFunctionSnippetsFeature implements InternalFeature {
     @SuppressWarnings("unused")
     public void registerLowerings(RuntimeConfiguration runtimeConfig, OptionValues options, Providers providers,
                     Map<Class<? extends Node>, NodeLoweringProvider<?>> lowerings, boolean hosted) {
-        if (hosted) {
+        if (hosted || (SubstrateOptions.useRistretto() && SubstrateOptions.isForeignAPIEnabled())) {
             new CFunctionSnippets(options, providers, lowerings);
         }
     }

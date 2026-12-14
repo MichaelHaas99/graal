@@ -543,6 +543,9 @@ public class ForeignFunctionsRuntime implements ForeignSupport, OptimizeSharedAr
             if (plan != null) {
                 VMError.guarantee(args.length == nep.type().parameterCount() + 1,
                                 "The trailing NativeEntryPoint argument is not part of the downcall method type");
+                if (nep.runtimeDowncallStub != null) {
+                    return nep.runtimeDowncallStub.invoke(plan, args, nep.captureMask);
+                }
                 return InterpreterForeignFunctionsSupport.singleton().linkToNative(plan, args, nep.captureMask);
             }
         }
@@ -759,7 +762,6 @@ public class ForeignFunctionsRuntime implements ForeignSupport, OptimizeSharedAr
         ++i;
     }
 
-    @Platforms(Platform.HOSTED_ONLY.class)//
     public static final SnippetRuntime.SubstrateForeignCallDescriptor CAPTURE_CALL_STATE = SnippetRuntime.findForeignCall(ForeignFunctionsRuntime.class,
                     "captureCallState", HAS_SIDE_EFFECT, LocationIdentity.any());
 

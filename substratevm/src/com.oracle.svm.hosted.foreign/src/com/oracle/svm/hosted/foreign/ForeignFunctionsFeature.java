@@ -88,6 +88,7 @@ import com.oracle.svm.core.code.FactoryThrowMethodHolder;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.foreign.AbiUtils;
 import com.oracle.svm.core.foreign.ForeignFunctionsRuntime;
+import com.oracle.svm.core.foreign.RuntimeDowncallSupport;
 import com.oracle.svm.core.foreign.JavaEntryPointInfo;
 import com.oracle.svm.core.foreign.NativeEntryPointHelper;
 import com.oracle.svm.core.foreign.NativeEntryPointInfo;
@@ -525,6 +526,9 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
         ImageSingletons.add(ForeignSupport.class, foreignFunctionsRuntime);
         ImageSingletons.add(ForeignFunctionsRuntime.class, foreignFunctionsRuntime);
         ImageSingletons.add(ForeignHostedSupport.class, this);
+        if (SubstrateOptions.useRistretto()) {
+            ImageSingletons.add(RuntimeDowncallSupport.class, new RistrettoDowncallSupport());
+        }
     }
 
     @Override

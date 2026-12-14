@@ -107,7 +107,6 @@ import jdk.vm.ci.meta.PlatformKind;
 @BasedOnJDKClass(jdk.internal.foreign.abi.SharedUtils.class)
 public abstract class AbiUtils {
 
-    @Platforms(Platform.HOSTED_ONLY.class)
     public static final class Adapter {
         private static boolean allEqual(int reference, int... values) {
             return Arrays.stream(values).allMatch(v -> v == reference);
@@ -125,9 +124,7 @@ public abstract class AbiUtils {
             CaptureBufferAddress
         }
 
-        @Platforms(Platform.HOSTED_ONLY.class)
         public static class Result {
-            @Platforms(Platform.HOSTED_ONLY.class)
             public record FullNativeAdaptation(
                             Map<Extracted, ValueNode> extractedArguments,
                             List<ValueNode> arguments,
@@ -145,7 +142,6 @@ public abstract class AbiUtils {
             }
         }
 
-        @Platforms(Platform.HOSTED_ONLY.class)
         public static Result.FullNativeAdaptation adaptToNative(AbiUtils self, List<Adaptation> adaptations, List<ValueNode> originalArguments, NativeEntryPointInfo nep) {
             List<ValueNode> originalUnmodifiableArguments = Collections.unmodifiableList(originalArguments);
 
@@ -633,7 +629,6 @@ public abstract class AbiUtils {
      * Apply some ABI-specific transformations to an entrypoint (info) and arguments intended to be
      * used to call said entrypoint.
      */
-    @Platforms(Platform.HOSTED_ONLY.class)
     public final Adapter.Result.FullNativeAdaptation adapt(List<ValueNode> arguments, NativeEntryPointInfo nep) {
         return Adapter.adaptToNative(this, generateAdaptations(nep), arguments, nep);
     }
@@ -647,7 +642,6 @@ public abstract class AbiUtils {
      * Generate additional argument adaptations which are not done by HotSpot.
      */
     @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-24+27/src/java.base/share/classes/jdk/internal/foreign/abi/CallingSequenceBuilder.java#L103-L147")
-    @Platforms(Platform.HOSTED_ONLY.class)
     protected List<Adapter.Adaptation> generateAdaptations(NativeEntryPointInfo nep) {
         List<Adapter.Adaptation> adaptations = new ArrayList<>(Collections.nCopies(nep.methodType().parameterCount(), null));
         int current = 0;
@@ -687,7 +681,6 @@ public abstract class AbiUtils {
     }
 
     @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-24+27/src/java.base/share/classes/jdk/internal/foreign/abi/x64/sysv/CallArranger.java#L280-L290")
-    @Platforms(Platform.HOSTED_ONLY.class)
     private static void handleCriticalWithHeapAccess(NativeEntryPointInfo nep, int i, List<Adaptation> adaptations, Adaptation adaptation) {
         VMError.guarantee(nep.allowHeapAccess(), "A storage may only be null when the Linker.Option.critical(true) option is passed.");
         VMError.guarantee(
@@ -816,7 +809,6 @@ class ABIs {
         }
 
         @Override
-        @Platforms(Platform.HOSTED_ONLY.class)
         protected List<Adapter.Adaptation> generateAdaptations(NativeEntryPointInfo nep) {
             return fail();
         }
@@ -1233,7 +1225,6 @@ class ABIs {
         }
 
         @Override
-        @Platforms(Platform.HOSTED_ONLY.class)
         protected List<Adapter.Adaptation> generateAdaptations(NativeEntryPointInfo nep) {
             var adaptations = super.generateAdaptations(nep);
             var assignments = nep.parametersAssignment();
@@ -1320,7 +1311,6 @@ class ABIs {
          * assignments of float/double parameters to a cpu register.
          */
         @Override
-        @Platforms(Platform.HOSTED_ONLY.class)
         protected List<Adapter.Adaptation> generateAdaptations(NativeEntryPointInfo nep) {
             List<Adapter.Adaptation> adaptations = super.generateAdaptations(nep);
 

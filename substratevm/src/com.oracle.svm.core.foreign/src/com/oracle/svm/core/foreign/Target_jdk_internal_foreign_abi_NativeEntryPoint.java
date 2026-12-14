@@ -73,13 +73,18 @@ public final class Target_jdk_internal_foreign_abi_NativeEntryPoint {
     @RecomputeFieldValue(isFinal = true, kind = RecomputeFieldValue.Kind.Reset) //
     final ForeignDowncallPlan interpreterDowncallPlan;
 
+    @Inject //
+    @RecomputeFieldValue(isFinal = true, kind = RecomputeFieldValue.Kind.Reset) //
+    final RuntimeDowncallSupport.Stub runtimeDowncallStub;
+
     Target_jdk_internal_foreign_abi_NativeEntryPoint(MethodType methodType, CFunctionPointer downcallStubPointer, CFunctionPointer downcallInvokerPointer, int captureMask,
-                    ForeignDowncallPlan interpreterDowncallPlan) {
+                    ForeignDowncallPlan interpreterDowncallPlan, RuntimeDowncallSupport.Stub runtimeDowncallStub) {
         this.methodType = methodType;
         this.downcallStubPointer = downcallStubPointer;
         this.downcallInvokerPointer = downcallInvokerPointer;
         this.captureMask = captureMask;
         this.interpreterDowncallPlan = interpreterDowncallPlan;
+        this.runtimeDowncallStub = runtimeDowncallStub;
     }
 
     @Substitute

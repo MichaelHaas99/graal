@@ -122,10 +122,10 @@ public final class NativeEntryPointInfo {
         if (downcallStubPointer.isNull()) {
             // crema case
             return new Target_jdk_internal_foreign_abi_NativeEntryPoint(info.methodType(), Word.nullPointer(), Word.nullPointer(), capturedStateMask,
-                            foreignFunctionsRuntime.createInterpreterDowncallPlan(info));
+                            foreignFunctionsRuntime.createInterpreterDowncallPlan(info), RuntimeDowncallSupport.createStub(info));
         }
         return new Target_jdk_internal_foreign_abi_NativeEntryPoint(info.methodType(), downcallStubPointer, foreignFunctionsRuntime.getDowncallStubInvokerPointer(methodType),
-                        capturedStateMask, null);
+                        capturedStateMask, null, null);
     }
 
     public MethodType methodType() {
