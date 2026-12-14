@@ -26,9 +26,10 @@ package com.oracle.svm.core.foreign;
 
 import org.graalvm.nativeimage.ImageSingletons;
 
-import com.oracle.svm.core.interpreter.InterpreterForeignFunctionsSupport.ForeignDowncallPlan;
+import com.oracle.svm.shared.Uninterruptible;
 
 import jdk.graal.compiler.api.replacements.Fold;
+import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugin;
 
 /** Optional runtime compiler for shapes that have no image-generated downcall stub. */
 public interface RuntimeDowncallSupport {
@@ -43,7 +44,12 @@ public interface RuntimeDowncallSupport {
 
     Stub getStub(NativeEntryPointInfo info);
 
+    InvocationPlugin getLinkToNativePlugin();
+
     interface Stub {
-        Object invoke(ForeignDowncallPlan fallback, Object[] arguments, int captureMask);
+        void recordInvocation();
+
+        @Uninterruptible(reason = "The loaded address is used before the next safepoint.", callerMustBe = true)
+        long getEntryPoint();
     }
 }

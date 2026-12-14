@@ -903,11 +903,6 @@ public abstract class InterpreterStubSection {
         }
     }
 
-    /** Decodes primitive return bits after a compiled foreign call has left its native frame. */
-    public static Object decodeForeignDowncallReturn(JavaKind returnKind, long returnBits) {
-        return decodeReturnValue(returnKind, returnBits, ObjectReturnKind.NONE);
-    }
-
     @Uninterruptible(reason = "Switch to interruptible code to decode other return values.", calleeMustBe = false)
     private static Object decodeReturnValueInterruptibly(JavaKind returnKind, long rawReturnValue, ObjectReturnKind objectKind) {
         return decodeReturnValueInterruptibly0(returnKind, rawReturnValue, objectKind);

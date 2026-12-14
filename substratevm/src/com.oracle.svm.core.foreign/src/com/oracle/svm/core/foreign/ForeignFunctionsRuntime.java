@@ -100,6 +100,7 @@ import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.api.replacements.Fold;
+import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugin;
 import jdk.graal.compiler.core.common.NumUtil;
 import jdk.graal.compiler.util.json.JsonPrintable;
 import jdk.graal.compiler.util.json.JsonWriter;
@@ -544,7 +545,7 @@ public class ForeignFunctionsRuntime implements ForeignSupport, OptimizeSharedAr
                 VMError.guarantee(args.length == nep.type().parameterCount() + 1,
                                 "The trailing NativeEntryPoint argument is not part of the downcall method type");
                 if (nep.runtimeDowncallStub != null) {
-                    return nep.runtimeDowncallStub.invoke(plan, args, nep.captureMask);
+                    nep.runtimeDowncallStub.recordInvocation();
                 }
                 return InterpreterForeignFunctionsSupport.singleton().linkToNative(plan, args, nep.captureMask);
             }
@@ -553,6 +554,26 @@ public class ForeignFunctionsRuntime implements ForeignSupport, OptimizeSharedAr
         CFunctionPointer stub = nep.downcallStubPointer;
         /* The nep argument will be dropped in the invoked downcall stub */
         return invoker.invoke(stub, args);
+    }
+
+    @Override
+    public InvocationPlugin getRuntimeDowncallPlugin() {
+        return RuntimeDowncallSupport.isAvailable() ? ImageSingletons.lookup(RuntimeDowncallSupport.class).getLinkToNativePlugin() : null;
+    }
+
+    /**
+     * Returns zero until the runtime stub is installed. The compiled caller keeps the entry point
+     * object alive and performs no safepoint between acquiring the address and invoking it.
+     */
+    @Uninterruptible(reason = "Keep the installed entry point valid until control transfers to the stub.", callerMustBe = true)
+    public static long lookupRuntimeDowncallAddress(Object entryPoint) {
+        if (entryPoint instanceof Target_jdk_internal_foreign_abi_NativeEntryPoint nep) {
+            RuntimeDowncallSupport.Stub stub = nep.runtimeDowncallStub;
+            if (stub != null) {
+                return stub.getEntryPoint();
+            }
+        }
+        return 0;
     }
 
     static ForeignUpcallPlan createInterpreterUpcallPlan(AbiUtils abi, JavaEntryPointInfo jep) {

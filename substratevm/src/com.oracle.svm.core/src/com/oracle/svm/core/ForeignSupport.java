@@ -33,6 +33,7 @@ import com.oracle.svm.core.image.DisallowedImageHeapObjects.DisallowedObjectRepo
 import com.oracle.svm.shared.Uninterruptible;
 
 import jdk.graal.compiler.api.replacements.Fold;
+import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugin;
 
 public interface ForeignSupport {
 
@@ -49,6 +50,11 @@ public interface ForeignSupport {
     }
 
     Object linkToNative(Object... args) throws Throwable;
+
+    /** Returns the optional compiler intrinsic for typed runtime downcalls. */
+    default InvocationPlugin getRuntimeDowncallPlugin() {
+        return null;
+    }
 
     @Uninterruptible(reason = CAPTURE_CALL_STATE_REASON)
     void captureCallStateFromInterpreter(int statesToCapture, CIntPointer captureBuffer);

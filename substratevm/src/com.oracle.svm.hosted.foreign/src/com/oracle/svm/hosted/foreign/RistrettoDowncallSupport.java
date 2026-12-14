@@ -24,61 +24,65 @@
  */
 package com.oracle.svm.hosted.foreign;
 
-import java.lang.invoke.MethodType;
-import java.lang.ref.Reference;
 import java.lang.ref.WeakReference;
-import java.util.ArrayList;
+import java.lang.reflect.Method;
 import java.util.List;
 import java.util.WeakHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
-import org.graalvm.nativeimage.c.function.CFunctionPointer;
-import org.graalvm.word.impl.Word;
+import org.graalvm.nativeimage.ImageSingletons;
 
 import com.oracle.svm.core.foreign.DowncallStubGraph;
 import com.oracle.svm.core.foreign.DowncallStubsHolder;
+import com.oracle.svm.core.foreign.ForeignFunctionsRuntime;
 import com.oracle.svm.core.foreign.NativeEntryPointInfo;
 import com.oracle.svm.core.foreign.RuntimeDowncallSupport;
 import com.oracle.svm.core.graal.code.SubstrateCompilationIdentifier;
 import com.oracle.svm.core.graal.lir.VerifyCFunctionReferenceMapsLIRPhase;
 import com.oracle.svm.core.graal.replacements.SubstrateGraphKit;
-import com.oracle.svm.core.interpreter.InterpreterForeignFunctionsSupport.ForeignDowncallPlan;
 import com.oracle.svm.graal.RuntimeCompilationSupport;
 import com.oracle.svm.graal.SubstrateGraalUtils;
 import com.oracle.svm.graal.meta.RuntimeCodeInstaller;
+import com.oracle.svm.graal.meta.SubstrateField;
 import com.oracle.svm.graal.meta.SubstrateInstalledCodeImpl;
 import com.oracle.svm.graal.meta.SubstrateMetaAccess;
 import com.oracle.svm.graal.meta.SubstrateMethod;
 import com.oracle.svm.graal.meta.SubstrateSignature;
 import com.oracle.svm.graal.meta.SubstrateType;
-import com.oracle.svm.guest.staging.c.function.InvokeJavaFunctionPointer;
+import com.oracle.svm.guest.staging.log.Log;
 import com.oracle.svm.guest.staging.option.RuntimeOptionValues;
-import com.oracle.svm.interpreter.InterpreterStubSection;
 import com.oracle.svm.interpreter.ristretto.RistrettoOptions;
 import com.oracle.svm.interpreter.ristretto.profile.RistrettoCompilationManager;
 import com.oracle.svm.interpreter.ristretto.profile.RistrettoCompilationRequest;
 import com.oracle.svm.interpreter.ristretto.profile.RistrettoProfileSupport;
+import com.oracle.svm.jvmci.shared.code.SubstrateCallingConventionKind;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.DisallowLayered;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+import com.oracle.svm.shared.util.ReflectionUtil;
 
 import jdk.graal.compiler.code.CompilationResult;
+import jdk.graal.compiler.core.common.calc.Condition;
 import jdk.graal.compiler.core.common.type.StampFactory;
-import jdk.graal.compiler.core.common.type.TypeReference;
+import jdk.graal.compiler.core.common.type.StampPair;
 import jdk.graal.compiler.debug.DebugContext;
+import jdk.graal.compiler.nodes.CallTargetNode.InvokeKind;
 import jdk.graal.compiler.nodes.ConstantNode;
-import jdk.graal.compiler.nodes.NodeView;
-import jdk.graal.compiler.nodes.PiArrayNode;
-import jdk.graal.compiler.nodes.PiNode;
+import jdk.graal.compiler.nodes.IndirectCallTargetNode;
 import jdk.graal.compiler.nodes.StructuredGraph;
 import jdk.graal.compiler.nodes.ValueNode;
-import jdk.graal.compiler.nodes.calc.ReinterpretNode;
-import jdk.graal.compiler.nodes.calc.SignExtendNode;
 import jdk.graal.compiler.nodes.graphbuilderconf.GraphBuilderConfiguration;
+import jdk.graal.compiler.nodes.graphbuilderconf.GraphBuilderContext;
+import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugin;
 import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugins;
+import jdk.graal.compiler.nodes.java.MethodCallTargetNode;
+import jdk.graal.compiler.nodes.java.ReachabilityFenceNode;
+import jdk.graal.compiler.replacements.InvocationPluginHelper;
 import jdk.vm.ci.meta.JavaKind;
+import jdk.vm.ci.meta.JavaType;
+import jdk.vm.ci.meta.ResolvedJavaMethod;
 
 @SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, other = DisallowLayered.class)
 final class RistrettoDowncallSupport implements RuntimeDowncallSupport {
@@ -86,7 +90,7 @@ final class RistrettoDowncallSupport implements RuntimeDowncallSupport {
      * Entry points hold their stub strongly. The weak cache shares counters and installed code
      * among live entry points without keeping unused signatures or compiled code alive.
      */
-    private final WeakHashMap<NativeEntryPointInfo, WeakReference<DowncallStub>> stubs = new WeakHashMap<>();
+    private final WeakHashMap<NativeEntryPointInfo, WeakReference<RuntimeStub>> stubs = new WeakHashMap<>();
 
     @Override
     public synchronized Stub getStub(NativeEntryPointInfo info) {
@@ -94,73 +98,96 @@ final class RistrettoDowncallSupport implements RuntimeDowncallSupport {
         if (threshold == 0) {
             return null;
         }
-        WeakReference<DowncallStub> ref = stubs.get(info);
-        DowncallStub stub = ref == null ? null : ref.get();
+        WeakReference<RuntimeStub> ref = stubs.get(info);
+        RuntimeStub stub = ref == null ? null : ref.get();
         if (stub == null) {
             /*
              * WeakHashMap.put keeps an existing equal key. Remove it first so the weak key is
              * the descriptor owned by the new stub.
              */
             stubs.remove(info);
-            stub = new DowncallStub(info, threshold);
+            stub = new RuntimeStub(info, threshold);
             stubs.put(info, new WeakReference<>(stub));
         }
         return stub;
     }
 
-    private static final class DowncallStub implements Stub {
-        private final NativeEntryPointInfo info;
-        private final AtomicInteger remainingInvocations;
-        private final JavaKind returnKind;
-        private volatile SubstrateInstalledCodeImpl installed;
+    /* Crema does not require the entire NativeEntryPoint field layout for runtime compilation. */
+    SubstrateField captureMaskField;
 
-        private DowncallStub(NativeEntryPointInfo info, int threshold) {
-            this.info = info;
-            this.remainingInvocations = new AtomicInteger(threshold);
-            this.returnKind = JavaKind.fromJavaClass(info.methodType().returnType());
+    static final Method LOOKUP_ADDRESS = ReflectionUtil.lookupMethod(ForeignFunctionsRuntime.class, "lookupRuntimeDowncallAddress", Object.class);
+
+    @Override
+    public InvocationPlugin getLinkToNativePlugin() {
+        return RistrettoOptions.JITDowncallInvocationThreshold.getValue() == 0 ? null : LINK_TO_NATIVE;
+    }
+
+    private static final InvocationPlugin LINK_TO_NATIVE = new InvocationPlugin("linkToNative") {
+        @Override
+        public boolean execute(GraphBuilderContext b, ResolvedJavaMethod method, Receiver receiver, ValueNode[] args) {
+            var signature = method.getSignature();
+            JavaKind returnKind = signature.getReturnKind();
+            ValueNode entryPoint = args[args.length - 1];
+            ResolvedJavaMethod lookup = b.getMetaAccess().lookupJavaMethod(LOOKUP_ADDRESS);
+            StampPair addressStamp = StampPair.createSingle(StampFactory.forKind(JavaKind.Long));
+            b.handleReplacedInvoke(new MethodCallTargetNode(InvokeKind.Static, lookup, new ValueNode[]{entryPoint}, addressStamp, null), JavaKind.Long);
+            ValueNode address = b.pop(JavaKind.Long);
+
+            try (InvocationPluginHelper helper = new InvocationPluginHelper(b, method)) {
+                helper.doFallbackIf(address, Condition.EQ, ConstantNode.forLong(0L, b.getGraph()), 0.01);
+                JavaType[] parameterTypes = signature.toParameterTypes(null);
+                JavaType returnType = signature.getReturnType(method.getDeclaringClass());
+                StampPair returnStamp = StampFactory.forDeclaredType(b.getAssumptions(), returnType, false);
+                var target = new IndirectCallTargetNode(address, args, returnStamp, parameterTypes, null,
+                                SubstrateCallingConventionKind.Java.toType(true), InvokeKind.Static);
+                b.handleReplacedInvoke(target, returnKind);
+                ValueNode value = returnKind == JavaKind.Void ? null : b.pop(returnKind);
+                b.add(ReachabilityFenceNode.create(entryPoint));
+                helper.emitFinalReturn(returnKind, value);
+                RistrettoProfileSupport.trace(RistrettoOptions.JITTraceCompilation, "[Ristretto Compiler]Lowered typed FFM downcall in %s%n", b.getMethod());
+            }
+            return true;
         }
 
         @Override
-        public Object invoke(ForeignDowncallPlan fallback, Object[] arguments, int captureMask) {
-            SubstrateInstalledCodeImpl compiled = installed;
-            if (compiled != null) {
-                try {
-                    return invokeCompiled(compiled, fallback, arguments, captureMask);
-                } finally {
-                    Reference.reachabilityFence(compiled);
-                }
-            }
+        public boolean inlineOnly() {
+            return true;
+        }
+    };
 
+    private static final class RuntimeStub implements Stub {
+        private final NativeEntryPointInfo info;
+        private final AtomicInteger remainingInvocations;
+        private volatile SubstrateInstalledCodeImpl installed;
+
+        private RuntimeStub(NativeEntryPointInfo info, int threshold) {
+            this.info = info;
+            this.remainingInvocations = new AtomicInteger(threshold);
+        }
+
+        @Override
+        public void recordInvocation() {
             // Only the thread that consumes the last count can submit a request.
-            if (RistrettoOptions.isCompilationEnabled() && remainingInvocations.get() > 0 && remainingInvocations.getAndDecrement() == 1) {
+            if (installed == null && RistrettoOptions.isCompilationEnabled() && remainingInvocations.get() > 0 && remainingInvocations.getAndDecrement() == 1) {
                 RistrettoCompilationManager manager = RistrettoCompilationManager.get();
                 if (manager != null) {
                     manager.submitCompilationRequest(new DowncallCompilationRequest(this));
                 }
             }
-            return InterpreterStubSection.leaveInterpreterForForeignDowncall(fallback, arguments, captureMask);
         }
 
-        @Uninterruptible(reason = "Keep the installed entry point valid until control transfers to the stub.", calleeMustBe = false)
-        private Object invokeCompiled(SubstrateInstalledCodeImpl code, ForeignDowncallPlan fallback, Object[] arguments, int captureMask) {
-            DowncallStubPointer entry = Word.pointer(code.getEntryPoint());
-            if (entry.isNull()) {
-                return InterpreterStubSection.leaveInterpreterForForeignDowncall(fallback, arguments, captureMask);
-            }
-            long returnBits = entry.invoke(arguments, captureMask);
-            return InterpreterStubSection.decodeForeignDowncallReturn(returnKind, returnBits);
+        @Override
+        @Uninterruptible(reason = "The loaded address is used before the next safepoint.", callerMustBe = true)
+        public long getEntryPoint() {
+            SubstrateInstalledCodeImpl code = installed;
+            return code == null ? 0 : code.getEntryPoint();
         }
-    }
-
-    private interface DowncallStubPointer extends CFunctionPointer {
-        @InvokeJavaFunctionPointer
-        long invoke(Object[] arguments, int captureMask);
     }
 
     private static final class DowncallCompilationRequest extends RistrettoCompilationRequest {
-        private final DowncallStub stub;
+        private final RuntimeStub stub;
 
-        private DowncallCompilationRequest(DowncallStub stub) {
+        private DowncallCompilationRequest(RuntimeStub stub) {
             super(null, DEFAULT_TOP_TIER_COMPILATION_PRIORITY);
             this.stub = stub;
         }
@@ -179,14 +206,18 @@ final class RistrettoDowncallSupport implements RuntimeDowncallSupport {
                 var plugins = new GraphBuilderConfiguration.Plugins(new InvocationPlugins());
                 SubstrateGraphKit kit = new SubstrateGraphKit(debug, method, configuration.getProviders(), plugins, compilationId, false);
                 kit.getGraph().getGraphState().configureExplicitExceptionsNoDeopt();
-                StructuredGraph graph = buildStubGraph(kit, info, stub.returnKind);
+                StructuredGraph graph = buildStubGraph(kit, info);
                 result = SubstrateGraalUtils.compileGraphInDebugContext(configuration, RuntimeCompilationSupport.getMatchingSuitesForGraph(graph), lirSuites, method, graph);
             }
 
             SubstrateInstalledCodeImpl code = new SubstrateInstalledCodeImpl(result.getName(), null);
             RuntimeCodeInstaller.install(method, result, code);
             stub.installed = code;
-            RistrettoProfileSupport.trace(RistrettoOptions.JITTraceCompilation, "[Ristretto Compiler]Installed FFM downcall stub %s%n", method);
+            // Numeric Formatter conversions can load locale classes on the compiler thread.
+            if (RistrettoOptions.JITTraceCompilation.getValue()) {
+                Log.log().string("[Ristretto Compiler]Installed typed FFM downcall stub ").string(method.toString())
+                                .string(" at ").hex(code.getEntryPoint()).string(", size ").signed(result.getTargetCodeSize()).newline();
+            }
             return code;
         }
 
@@ -196,54 +227,31 @@ final class RistrettoDowncallSupport implements RuntimeDowncallSupport {
         }
     }
 
-    /**
-     * Runtime dispatch has checked the array length, and the method-handle bridge boxes each
-     * argument according to the entry point type. Stamping these inputs lets the stub load and
-     * unbox the operands directly at their constant indexes.
-     */
-    private static StructuredGraph buildStubGraph(SubstrateGraphKit kit, NativeEntryPointInfo info, JavaKind returnKind) {
-        StructuredGraph graph = kit.getGraph();
-        MethodType type = info.methodType();
-        ValueNode array = kit.unique(new PiArrayNode(kit.getInitialArguments().getFirst(),
-                        ConstantNode.forInt(type.parameterCount() + 1, graph), StampFactory.objectNonNull()));
-        List<ValueNode> arguments = new ArrayList<>(type.parameterCount());
-        for (int i = 0; i < type.parameterCount(); i++) {
-            ValueNode argument = kit.createLoadIndexed(array, i, JavaKind.Object, null);
-            JavaKind kind = JavaKind.fromJavaClass(type.parameterType(i));
-            if (kind.isPrimitive()) {
-                var boxedType = TypeReference.createExactTrusted(kit.getMetaAccess().lookupJavaType(kind.toBoxedJavaClass()));
-                ValueNode boxed = kit.unique(new PiNode(argument, StampFactory.objectNonNull(boxedType)));
-                argument = kit.createUnboxing(boxed, kind);
-            }
-            arguments.add(argument);
+    private static StructuredGraph buildStubGraph(SubstrateGraphKit kit, NativeEntryPointInfo info) {
+        List<ValueNode> arguments = kit.getInitialArguments();
+        ValueNode captureMask = null;
+        if (info.capturesCallState()) {
+            RistrettoDowncallSupport support = (RistrettoDowncallSupport) ImageSingletons.lookup(RuntimeDowncallSupport.class);
+            captureMask = kit.createLoadField(arguments.getLast(), support.captureMaskField);
         }
 
-        ValueNode result = DowncallStubGraph.emitCall(kit, info, arguments, kit.getInitialArguments().getLast(), false);
-        // Keep boxing in the caller so the critical stub cannot allocate.
-        ValueNode returnBits = switch (returnKind) {
-            case Void -> ConstantNode.forLong(0, graph);
-            case Double -> kit.append(ReinterpretNode.create(JavaKind.Long, result, NodeView.DEFAULT));
-            case Float -> {
-                ValueNode bits = kit.append(ReinterpretNode.create(JavaKind.Int, result, NodeView.DEFAULT));
-                yield kit.append(SignExtendNode.create(bits, Long.SIZE, NodeView.DEFAULT));
-            }
-            case Long -> result;
-            default -> kit.append(SignExtendNode.create(result, Long.SIZE, NodeView.DEFAULT));
-        };
-        kit.createReturn(returnBits, JavaKind.Long);
+        ValueNode result = DowncallStubGraph.emitCall(kit, info, arguments.subList(0, arguments.size() - 1), captureMask, false);
+        kit.createReturn(result, JavaKind.fromJavaClass(info.methodType().returnType()));
         return kit.finalizeGraph();
     }
 
     private static final class DowncallMethod extends SubstrateMethod {
         DowncallMethod(NativeEntryPointInfo info) {
             super("jit_downcall_" + Integer.toHexString(info.hashCode()), SubstrateMetaAccess.singleton().lookupJavaType(DowncallStubsHolder.class),
-                            stubSignature(), info.allowHeapAccess());
+                            stubSignature(info), info.allowHeapAccess());
         }
 
-        private static SubstrateSignature stubSignature() {
+        private static SubstrateSignature stubSignature(NativeEntryPointInfo info) {
             SubstrateMetaAccess metaAccess = SubstrateMetaAccess.singleton();
-            return new SubstrateSignature(new SubstrateType[]{metaAccess.lookupJavaType(Object[].class), metaAccess.lookupJavaType(int.class)},
-                            metaAccess.lookupJavaType(long.class));
+            var methodType = info.methodType();
+            SubstrateType[] parameterTypes = new SubstrateType[methodType.parameterCount() + 1];
+            DowncallStubGraph.initializeParameterTypes(metaAccess, methodType, parameterTypes);
+            return new SubstrateSignature(parameterTypes, metaAccess.lookupJavaType(methodType.returnType()));
         }
 
         @Override

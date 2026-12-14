@@ -89,6 +89,8 @@ import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.foreign.AbiUtils;
 import com.oracle.svm.core.foreign.ForeignFunctionsRuntime;
 import com.oracle.svm.core.foreign.RuntimeDowncallSupport;
+import com.oracle.svm.core.foreign.Target_jdk_internal_foreign_abi_NativeEntryPoint;
+import com.oracle.svm.graal.hosted.runtimecompilation.RuntimeCompilationFeature;
 import com.oracle.svm.core.foreign.JavaEntryPointInfo;
 import com.oracle.svm.core.foreign.NativeEntryPointHelper;
 import com.oracle.svm.core.foreign.NativeEntryPointInfo;
@@ -923,6 +925,14 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
         var access = (FeatureImpl.BeforeAnalysisAccessImpl) a;
 
         accessSupport.setAnalysisAccess(a);
+
+        if (SubstrateOptions.useRistretto()) {
+            access.registerAsRoot(RistrettoDowncallSupport.LOOKUP_ADDRESS, false, "Typed runtime downcall dispatch");
+            var captureMask = access.getMetaAccess().lookupJavaField(ReflectionUtil.lookupField(Target_jdk_internal_foreign_abi_NativeEntryPoint.class, "captureMask"));
+            access.registerAsAccessed(captureMask, "Read by JIT-compiled foreign downcall stubs");
+            RistrettoDowncallSupport downcalls = (RistrettoDowncallSupport) ImageSingletons.lookup(RuntimeDowncallSupport.class);
+            downcalls.captureMaskField = RuntimeCompilationFeature.singleton().getObjectReplacer().createField(captureMask);
+        }
 
         for (String simpleName : VAR_HANDLE_SEGMENT_ACCESSORS) {
             Class<?> varHandleSegmentAsXClass = ReflectionUtil.lookupClass(JLI_PACKAGE + '.' + simpleName);
