@@ -38,10 +38,20 @@ import jdk.graal.compiler.core.common.spi.ForeignCallDescriptor;
 import jdk.graal.compiler.java.FrameStateBuilder;
 import jdk.graal.compiler.nodes.ValueNode;
 import jdk.vm.ci.meta.JavaType;
+import jdk.vm.ci.meta.MetaAccessProvider;
+import jdk.vm.ci.meta.ResolvedJavaType;
 
 /** Builds the typed native call, including ABI adaptation, thread transition and call-state capture. */
 public final class DowncallStubGraph {
     private DowncallStubGraph() {
+    }
+
+    /** Fills the Java ABI parameter types, including the trailing native entry point. */
+    public static void initializeParameterTypes(MetaAccessProvider metaAccess, MethodType methodType, ResolvedJavaType[] parameterTypes) {
+        for (int i = 0; i < methodType.parameterCount(); i++) {
+            parameterTypes[i] = metaAccess.lookupJavaType(methodType.parameterType(i));
+        }
+        parameterTypes[parameterTypes.length - 1] = metaAccess.lookupJavaType(Target_jdk_internal_foreign_abi_NativeEntryPoint.class);
     }
 
     public static ValueNode emitCall(SubstrateGraphKit kit, NativeEntryPointInfo nepi, List<ValueNode> arguments, ValueNode captureMask, boolean deoptimizationTarget) {

@@ -107,12 +107,8 @@ import jdk.vm.ci.meta.Signature;
 @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+17/src/hotspot/cpu/aarch64/downcallLinker_aarch64.cpp")
 class DowncallStub extends NonBytecodeMethod {
     static ResolvedSignature<ResolvedJavaType> createSignature(MetaAccessProvider metaAccess, MethodType mt) {
-        Class<?>[] array = mt.parameterArray();
-        ResolvedJavaType[] parameterTypes = new ResolvedJavaType[array.length + 1];
-        for (int i = 0; i < parameterTypes.length - 1; i++) {
-            parameterTypes[i] = metaAccess.lookupJavaType(array[i]);
-        }
-        parameterTypes[parameterTypes.length - 1] = metaAccess.lookupJavaType(Target_jdk_internal_foreign_abi_NativeEntryPoint.class);
+        ResolvedJavaType[] parameterTypes = new ResolvedJavaType[mt.parameterCount() + 1];
+        DowncallStubGraph.initializeParameterTypes(metaAccess, mt, parameterTypes);
         return ResolvedSignature.fromArray(parameterTypes, metaAccess.lookupJavaType(mt.returnType()));
     }
 
