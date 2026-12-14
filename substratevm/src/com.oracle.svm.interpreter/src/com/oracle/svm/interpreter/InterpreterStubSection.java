@@ -856,8 +856,9 @@ public abstract class InterpreterStubSection {
         return leaveInterpreter(compiledEntryPoint, null, compiledSignature);
     }
 
+    /** Invokes an installed Java entry with boxed arguments and its already prepared Java ABI. */
     @Uninterruptible(reason = REASON_DEOPT_INSTALLED_CODE)
-    private static Object leaveInterpreter(CFunctionPointer compiledEntryPoint, Object[] args, PreparedSignature compiledSignature) {
+    public static Object leaveInterpreter(CFunctionPointer compiledEntryPoint, Object[] args, PreparedSignature compiledSignature) {
         VMError.guarantee(compiledSignature != null);
         InterpreterAccessStubData accessHelper = ImageSingletons.lookup(InterpreterAccessStubData.class);
         Pointer leaveData = StackValue.get(accessHelper.allocateStubDataSize());

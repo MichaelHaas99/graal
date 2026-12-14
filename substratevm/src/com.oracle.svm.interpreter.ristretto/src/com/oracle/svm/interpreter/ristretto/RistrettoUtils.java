@@ -47,6 +47,7 @@ import com.oracle.graal.pointsto.BigBang;
 import com.oracle.svm.core.code.CodeInfoEncoder;
 import com.oracle.svm.core.deopt.RuntimeAssumptionSupport;
 import com.oracle.svm.core.deopt.RuntimeAssumptionSupport.DependentAttachment;
+import com.oracle.svm.core.ForeignSupport;
 import com.oracle.svm.core.deopt.SubstrateSpeculationLog;
 import com.oracle.svm.core.graal.code.SubstrateCompilationIdentifier;
 import com.oracle.svm.core.graal.code.SubstrateCompilationResult;
@@ -54,6 +55,7 @@ import com.oracle.svm.core.graal.meta.RuntimeConfiguration;
 import com.oracle.svm.core.graal.meta.SubstrateReplacements;
 import com.oracle.svm.core.hub.DynamicHubUtils;
 import com.oracle.svm.core.methodhandles.RuntimeCallSiteTargetSupport;
+import com.oracle.svm.espresso.shared.meta.SignaturePolymorphicIntrinsic;
 import com.oracle.svm.graal.RuntimeCompilationSupport;
 import com.oracle.svm.graal.SubstrateGraalUtils;
 import com.oracle.svm.graal.meta.RuntimeCodeInstaller;
@@ -109,6 +111,7 @@ import jdk.graal.compiler.lir.phases.LIRSuites;
 import jdk.graal.compiler.nodes.GraphState;
 import jdk.graal.compiler.nodes.StructuredGraph;
 import jdk.graal.compiler.nodes.graphbuilderconf.GraphBuilderConfiguration;
+import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugin;
 import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugins;
 import jdk.graal.compiler.nodes.spi.CoreProviders;
 import jdk.graal.compiler.nodes.spi.ProfileProvider;
@@ -949,7 +952,18 @@ public class RistrettoUtils {
 
     public static GraphBuilderConfiguration createRistrettoGraphBuilderConfiguration(OptionValues runtimeOptions) {
         // init fresh graph builder plugins
-        GraphBuilderConfiguration.Plugins runtimeParseGraphBuilderPlugins = new GraphBuilderConfiguration.Plugins(new InvocationPlugins());
+        InvocationPlugins invocationPlugins = new InvocationPlugins() {
+            @Override
+            protected InvocationPlugin get(ResolvedJavaMethod method) {
+                if (method instanceof RistrettoMethod runtimeMethod &&
+                                runtimeMethod.getInterpreterMethod().getSignaturePolymorphicIntrinsic() == SignaturePolymorphicIntrinsic.LinkToNative &&
+                                ForeignSupport.isAvailable()) {
+                    return ForeignSupport.singleton().getRuntimeDowncallPlugin();
+                }
+                return super.get(method);
+            }
+        };
+        GraphBuilderConfiguration.Plugins runtimeParseGraphBuilderPlugins = new GraphBuilderConfiguration.Plugins(invocationPlugins);
         SnippetReflectionProvider srp = RuntimeCompilationSupport.getRuntimeConfig().getProviders().getSnippetReflection();
         /*
          * Ristretto does not provide method-handle-specific deoptimization entries, so folding

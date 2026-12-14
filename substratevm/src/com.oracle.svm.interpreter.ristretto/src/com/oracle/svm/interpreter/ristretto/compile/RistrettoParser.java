@@ -24,12 +24,9 @@
  */
 package com.oracle.svm.interpreter.ristretto.compile;
 
-import com.oracle.svm.core.ForeignSupport;
-import com.oracle.svm.espresso.shared.meta.SignaturePolymorphicIntrinsic;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaField;
 import com.oracle.svm.interpreter.ristretto.meta.RistrettoField;
 import com.oracle.svm.interpreter.ristretto.meta.RistrettoMetaAccess;
-import com.oracle.svm.interpreter.ristretto.meta.RistrettoMethod;
 
 import jdk.graal.compiler.core.common.PermanentBailoutException;
 import jdk.graal.compiler.java.BytecodeParser;
@@ -117,14 +114,6 @@ public class RistrettoParser extends BytecodeParser {
                 throw new PermanentBailoutException("Ristretto cannot apply non-disableable invocation plugin for " +
                                 targetMethod.format("%H.%n(%p)") + " at bci " + currentBci +
                                 " because the invoke is covered by a local exception handler.");
-            }
-        }
-        if (targetMethod instanceof RistrettoMethod runtimeMethod &&
-                        runtimeMethod.getInterpreterMethod().getSignaturePolymorphicIntrinsic() == SignaturePolymorphicIntrinsic.LinkToNative &&
-                        ForeignSupport.isAvailable() && (intrinsicContext == null || !intrinsicContext.isCallToOriginal(targetMethod))) {
-            InvocationPlugin plugin = ForeignSupport.singleton().getRuntimeDowncallPlugin();
-            if (plugin != null && applyInvocationPlugin(invokeKind, args, targetMethod, resultType, plugin)) {
-                return true;
             }
         }
         return super.tryInvocationPlugin(invokeKind, args, targetMethod, resultType);

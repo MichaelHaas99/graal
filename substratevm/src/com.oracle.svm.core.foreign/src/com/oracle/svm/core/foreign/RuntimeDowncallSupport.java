@@ -26,6 +26,7 @@ package com.oracle.svm.core.foreign;
 
 import org.graalvm.nativeimage.ImageSingletons;
 
+import com.oracle.svm.core.interpreter.InterpreterForeignFunctionsSupport.ForeignDowncallPlan;
 import com.oracle.svm.shared.Uninterruptible;
 
 import jdk.graal.compiler.api.replacements.Fold;
@@ -47,7 +48,7 @@ public interface RuntimeDowncallSupport {
     InvocationPlugin getLinkToNativePlugin();
 
     interface Stub {
-        void recordInvocation();
+        Object invoke(ForeignDowncallPlan fallback, Object[] arguments, int captureMask);
 
         @Uninterruptible(reason = "The loaded address is used before the next safepoint.", callerMustBe = true)
         long getEntryPoint();

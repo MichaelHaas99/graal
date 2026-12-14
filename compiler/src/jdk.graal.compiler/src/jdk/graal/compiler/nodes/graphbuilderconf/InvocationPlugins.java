@@ -472,7 +472,8 @@ public class InvocationPlugins {
         classPlugins.register(plugin, allowOverwrite);
     }
 
-    InvocationPlugin get(ResolvedJavaMethod method) {
+    /** Finds the plugin before the common decorator and intrinsic-disable filters are applied. */
+    protected InvocationPlugin get(ResolvedJavaMethod method) {
         if (resolvedRegistrations != null) {
             return resolvedRegistrations.get(method);
         } else {

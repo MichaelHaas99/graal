@@ -25,6 +25,7 @@
 package com.oracle.svm.core.foreign;
 
 import static jdk.graal.compiler.core.common.spi.ForeignCallDescriptor.CallSideEffect.HAS_SIDE_EFFECT;
+import static jdk.graal.compiler.core.common.spi.ForeignCallDescriptor.CallSideEffect.NO_SIDE_EFFECT;
 
 import java.io.IOException;
 import java.lang.constant.DirectMethodHandleDesc;
@@ -545,7 +546,7 @@ public class ForeignFunctionsRuntime implements ForeignSupport, OptimizeSharedAr
                 VMError.guarantee(args.length == nep.type().parameterCount() + 1,
                                 "The trailing NativeEntryPoint argument is not part of the downcall method type");
                 if (nep.runtimeDowncallStub != null) {
-                    nep.runtimeDowncallStub.recordInvocation();
+                    return nep.runtimeDowncallStub.invoke(plan, args, nep.captureMask);
                 }
                 return InterpreterForeignFunctionsSupport.singleton().linkToNative(plan, args, nep.captureMask);
             }
@@ -562,19 +563,22 @@ public class ForeignFunctionsRuntime implements ForeignSupport, OptimizeSharedAr
     }
 
     /**
-     * Returns zero until the runtime stub is installed. The compiled caller keeps the entry point
-     * object alive and performs no safepoint between acquiring the address and invoking it.
+     * Returns the image-generated or installed runtime address, or zero for a missing runtime
+     * stub. The caller keeps the entry point alive and does not safepoint before invoking it.
      */
+    @SubstrateForeignCallTarget(stubCallingConvention = false, fullyUninterruptible = true)
     @Uninterruptible(reason = "Keep the installed entry point valid until control transfers to the stub.", callerMustBe = true)
     public static long lookupRuntimeDowncallAddress(Object entryPoint) {
         if (entryPoint instanceof Target_jdk_internal_foreign_abi_NativeEntryPoint nep) {
             RuntimeDowncallSupport.Stub stub = nep.runtimeDowncallStub;
-            if (stub != null) {
-                return stub.getEntryPoint();
-            }
+            return stub == null ? nep.downcallStubPointer.rawValue() : stub.getEntryPoint();
         }
         return 0;
     }
+
+    // Reading the installed address has no Java side effect, but the volatile read must stay ordered.
+    public static final SnippetRuntime.SubstrateForeignCallDescriptor LOOKUP_RUNTIME_DOWNCALL = SnippetRuntime.findForeignCall(ForeignFunctionsRuntime.class,
+                    "lookupRuntimeDowncallAddress", NO_SIDE_EFFECT, LocationIdentity.any());
 
     static ForeignUpcallPlan createInterpreterUpcallPlan(AbiUtils abi, JavaEntryPointInfo jep) {
         var storages = jep.parametersAssignment();

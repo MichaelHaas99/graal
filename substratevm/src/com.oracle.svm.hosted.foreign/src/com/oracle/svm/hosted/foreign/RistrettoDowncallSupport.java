@@ -24,22 +24,27 @@
  */
 package com.oracle.svm.hosted.foreign;
 
+import java.lang.ref.Reference;
 import java.lang.ref.WeakReference;
-import java.lang.reflect.Method;
 import java.util.List;
 import java.util.WeakHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.graalvm.nativeimage.ImageSingletons;
+import org.graalvm.nativeimage.c.function.CFunctionPointer;
+import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.core.foreign.DowncallStubGraph;
 import com.oracle.svm.core.foreign.DowncallStubsHolder;
 import com.oracle.svm.core.foreign.ForeignFunctionsRuntime;
 import com.oracle.svm.core.foreign.NativeEntryPointInfo;
 import com.oracle.svm.core.foreign.RuntimeDowncallSupport;
+import com.oracle.svm.core.graal.code.PreparedSignature;
 import com.oracle.svm.core.graal.code.SubstrateCompilationIdentifier;
 import com.oracle.svm.core.graal.lir.VerifyCFunctionReferenceMapsLIRPhase;
 import com.oracle.svm.core.graal.replacements.SubstrateGraphKit;
+import com.oracle.svm.core.interpreter.InterpreterForeignFunctionsSupport.ForeignDowncallPlan;
+import com.oracle.svm.core.interpreter.InterpreterSupport;
 import com.oracle.svm.graal.RuntimeCompilationSupport;
 import com.oracle.svm.graal.SubstrateGraalUtils;
 import com.oracle.svm.graal.meta.RuntimeCodeInstaller;
@@ -51,6 +56,7 @@ import com.oracle.svm.graal.meta.SubstrateSignature;
 import com.oracle.svm.graal.meta.SubstrateType;
 import com.oracle.svm.guest.staging.log.Log;
 import com.oracle.svm.guest.staging.option.RuntimeOptionValues;
+import com.oracle.svm.interpreter.InterpreterStubSection;
 import com.oracle.svm.interpreter.ristretto.RistrettoOptions;
 import com.oracle.svm.interpreter.ristretto.profile.RistrettoCompilationManager;
 import com.oracle.svm.interpreter.ristretto.profile.RistrettoCompilationRequest;
@@ -61,7 +67,6 @@ import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.DisallowLayered;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
-import com.oracle.svm.shared.util.ReflectionUtil;
 
 import jdk.graal.compiler.code.CompilationResult;
 import jdk.graal.compiler.core.common.calc.Condition;
@@ -73,11 +78,11 @@ import jdk.graal.compiler.nodes.ConstantNode;
 import jdk.graal.compiler.nodes.IndirectCallTargetNode;
 import jdk.graal.compiler.nodes.StructuredGraph;
 import jdk.graal.compiler.nodes.ValueNode;
+import jdk.graal.compiler.nodes.extended.ForeignCallNode;
 import jdk.graal.compiler.nodes.graphbuilderconf.GraphBuilderConfiguration;
 import jdk.graal.compiler.nodes.graphbuilderconf.GraphBuilderContext;
 import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugin;
 import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugins;
-import jdk.graal.compiler.nodes.java.MethodCallTargetNode;
 import jdk.graal.compiler.nodes.java.ReachabilityFenceNode;
 import jdk.graal.compiler.replacements.InvocationPluginHelper;
 import jdk.vm.ci.meta.JavaKind;
@@ -115,8 +120,6 @@ final class RistrettoDowncallSupport implements RuntimeDowncallSupport {
     /* Crema does not require the entire NativeEntryPoint field layout for runtime compilation. */
     SubstrateField captureMaskField;
 
-    static final Method LOOKUP_ADDRESS = ReflectionUtil.lookupMethod(ForeignFunctionsRuntime.class, "lookupRuntimeDowncallAddress", Object.class);
-
     @Override
     public InvocationPlugin getLinkToNativePlugin() {
         return RistrettoOptions.JITDowncallInvocationThreshold.getValue() == 0 ? null : LINK_TO_NATIVE;
@@ -128,10 +131,8 @@ final class RistrettoDowncallSupport implements RuntimeDowncallSupport {
             var signature = method.getSignature();
             JavaKind returnKind = signature.getReturnKind();
             ValueNode entryPoint = args[args.length - 1];
-            ResolvedJavaMethod lookup = b.getMetaAccess().lookupJavaMethod(LOOKUP_ADDRESS);
-            StampPair addressStamp = StampPair.createSingle(StampFactory.forKind(JavaKind.Long));
-            b.handleReplacedInvoke(new MethodCallTargetNode(InvokeKind.Static, lookup, new ValueNode[]{entryPoint}, addressStamp, null), JavaKind.Long);
-            ValueNode address = b.pop(JavaKind.Long);
+            // A critical stub and the entry lookup may both return without polling.
+            ValueNode address = b.add(new ForeignCallNode(ForeignFunctionsRuntime.LOOKUP_RUNTIME_DOWNCALL, entryPoint));
 
             try (InvocationPluginHelper helper = new InvocationPluginHelper(b, method)) {
                 helper.doFallbackIf(address, Condition.EQ, ConstantNode.forLong(0L, b.getGraph()), 0.01);
@@ -158,6 +159,8 @@ final class RistrettoDowncallSupport implements RuntimeDowncallSupport {
     private static final class RuntimeStub implements Stub {
         private final NativeEntryPointInfo info;
         private final AtomicInteger remainingInvocations;
+        // Publish the prepared Java ABI together with the installed code via the volatile write.
+        private PreparedSignature preparedSignature;
         private volatile SubstrateInstalledCodeImpl installed;
 
         private RuntimeStub(NativeEntryPointInfo info, int threshold) {
@@ -166,14 +169,33 @@ final class RistrettoDowncallSupport implements RuntimeDowncallSupport {
         }
 
         @Override
-        public void recordInvocation() {
+        public Object invoke(ForeignDowncallPlan fallback, Object[] arguments, int captureMask) {
+            SubstrateInstalledCodeImpl code = installed;
+            if (code != null) {
+                try {
+                    return invokeCompiled(code, fallback, arguments, captureMask);
+                } finally {
+                    Reference.reachabilityFence(code);
+                }
+            }
+
             // Only the thread that consumes the last count can submit a request.
-            if (installed == null && RistrettoOptions.isCompilationEnabled() && remainingInvocations.get() > 0 && remainingInvocations.getAndDecrement() == 1) {
+            if (RistrettoOptions.isCompilationEnabled() && remainingInvocations.get() > 0 && remainingInvocations.getAndDecrement() == 1) {
                 RistrettoCompilationManager manager = RistrettoCompilationManager.get();
                 if (manager != null) {
                     manager.submitCompilationRequest(new DowncallCompilationRequest(this));
                 }
             }
+            return InterpreterStubSection.leaveInterpreterForForeignDowncall(fallback, arguments, captureMask);
+        }
+
+        @Uninterruptible(reason = "Keep the installed entry point valid until control transfers to the stub.", calleeMustBe = false)
+        private Object invokeCompiled(SubstrateInstalledCodeImpl code, ForeignDowncallPlan fallback, Object[] arguments, int captureMask) {
+            CFunctionPointer entry = Word.pointer(code.getEntryPoint());
+            if (entry.isNull()) {
+                return InterpreterStubSection.leaveInterpreterForForeignDowncall(fallback, arguments, captureMask);
+            }
+            return InterpreterStubSection.leaveInterpreter(entry, arguments, preparedSignature);
         }
 
         @Override
@@ -212,6 +234,7 @@ final class RistrettoDowncallSupport implements RuntimeDowncallSupport {
 
             SubstrateInstalledCodeImpl code = new SubstrateInstalledCodeImpl(result.getName(), null);
             RuntimeCodeInstaller.install(method, result, code);
+            stub.preparedSignature = InterpreterSupport.singleton().prepareSignature(method);
             stub.installed = code;
             // Numeric Formatter conversions can load locale classes on the compiler thread.
             if (RistrettoOptions.JITTraceCompilation.getValue()) {
