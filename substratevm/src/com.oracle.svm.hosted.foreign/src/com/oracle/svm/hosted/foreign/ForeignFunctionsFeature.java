@@ -927,7 +927,7 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
         accessSupport.setAnalysisAccess(a);
 
         if (SubstrateOptions.useRistretto()) {
-            access.registerAsRoot(ReflectionUtil.lookupMethod(ForeignFunctionsRuntime.class, "lookupRuntimeDowncallAddress", Object.class), false, "Typed runtime downcall dispatch");
+            access.registerAsRoot((AnalysisMethod) ForeignFunctionsRuntime.LOOKUP_RUNTIME_DOWNCALL.findMethod(access.getMetaAccess()), false, "Typed runtime downcall dispatch");
             var captureMask = access.getMetaAccess().lookupJavaField(ReflectionUtil.lookupField(Target_jdk_internal_foreign_abi_NativeEntryPoint.class, "captureMask"));
             access.registerAsAccessed(captureMask, "Read by JIT-compiled foreign downcall stubs");
             RistrettoDowncallSupport downcalls = (RistrettoDowncallSupport) ImageSingletons.lookup(RuntimeDowncallSupport.class);
