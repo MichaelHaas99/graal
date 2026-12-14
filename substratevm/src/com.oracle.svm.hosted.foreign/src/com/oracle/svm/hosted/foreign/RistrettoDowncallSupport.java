@@ -171,14 +171,17 @@ final class RistrettoDowncallSupport implements RuntimeDowncallSupport {
             DowncallMethod method = new DowncallMethod(info);
             var configuration = RuntimeCompilationSupport.getRuntimeConfig();
             var compilationId = new SubstrateCompilationIdentifier();
-            DebugContext debug = RuntimeCompilationSupport.get().openDebugContext(RuntimeOptionValues.singleton().get(), compilationId, method, DebugContext.getDefaultLogStream());
-            var plugins = new GraphBuilderConfiguration.Plugins(new InvocationPlugins());
-            SubstrateGraphKit kit = new SubstrateGraphKit(debug, method, configuration.getProviders(), plugins, compilationId, false);
-            kit.getGraph().getGraphState().configureExplicitExceptionsNoDeopt();
-            StructuredGraph graph = buildStubGraph(kit, info, stub.returnKind);
             var lirSuites = RuntimeCompilationSupport.getLIRSuites().copy();
             lirSuites.getFinalCodeAnalysisStage().appendPhase(new VerifyCFunctionReferenceMapsLIRPhase());
-            CompilationResult result = SubstrateGraalUtils.compileGraph(configuration, RuntimeCompilationSupport.getMatchingSuitesForGraph(graph), lirSuites, method, graph);
+
+            CompilationResult result;
+            try (DebugContext debug = RuntimeCompilationSupport.get().openDebugContext(RuntimeOptionValues.singleton().get(), compilationId, method, DebugContext.getDefaultLogStream())) {
+                var plugins = new GraphBuilderConfiguration.Plugins(new InvocationPlugins());
+                SubstrateGraphKit kit = new SubstrateGraphKit(debug, method, configuration.getProviders(), plugins, compilationId, false);
+                kit.getGraph().getGraphState().configureExplicitExceptionsNoDeopt();
+                StructuredGraph graph = buildStubGraph(kit, info, stub.returnKind);
+                result = SubstrateGraalUtils.compileGraphInDebugContext(configuration, RuntimeCompilationSupport.getMatchingSuitesForGraph(graph), lirSuites, method, graph);
+            }
 
             SubstrateInstalledCodeImpl code = new SubstrateInstalledCodeImpl(result.getName(), null);
             RuntimeCodeInstaller.install(method, result, code);

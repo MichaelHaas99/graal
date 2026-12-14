@@ -214,6 +214,18 @@ public class SubstrateGraalUtils {
 
     public static CompilationResult compileGraph(RuntimeConfiguration runtimeConfig, PhaseSuite<HighTierContext> graphBuilderSuite, Suites suites, LIRSuites lirSuites, final SharedMethod method,
                     final StructuredGraph graph) {
+        try (DebugContext _ = graph.getDebug()) {
+            return compileGraphInDebugContext(runtimeConfig, graphBuilderSuite, suites, lirSuites, method, graph);
+        }
+    }
+
+    /** Compiles the graph in its existing debug context without closing the caller-owned context. */
+    public static CompilationResult compileGraphInDebugContext(RuntimeConfiguration runtimeConfig, Suites suites, LIRSuites lirSuites, SharedMethod method, StructuredGraph graph) {
+        return compileGraphInDebugContext(runtimeConfig, null, suites, lirSuites, method, graph);
+    }
+
+    private static CompilationResult compileGraphInDebugContext(RuntimeConfiguration runtimeConfig, PhaseSuite<HighTierContext> graphBuilderSuite, Suites suites, LIRSuites lirSuites,
+                    SharedMethod method, StructuredGraph graph) {
         assert runtimeConfig != null : "no runtime";
         if (Options.ForceDumpGraphsBeforeCompilation.getValue()) {
             /*
@@ -227,8 +239,8 @@ public class SubstrateGraalUtils {
 
         String methodName = method.format("%h.%n");
 
-        try (DebugContext debug = graph.getDebug();
-                        Indent _ = debug.logAndIndent("compile graph %s for method %s", graph, methodName)) {
+        DebugContext debug = graph.getDebug();
+        try (Indent _ = debug.logAndIndent("compile graph %s for method %s", graph, methodName)) {
             OptimisticOptimizations optimisticOpts = OptimisticOptimizations.ALL.remove(OptimisticOptimizations.Optimization.UseLoopLimitChecks);
 
             final Backend backend = runtimeConfig.lookupBackend(method);
