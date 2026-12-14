@@ -29,21 +29,17 @@ import static com.oracle.svm.util.GuestAnnotationAccess.newAnnotationValue;
 import java.lang.invoke.MethodType;
 import java.util.List;
 
-import org.graalvm.nativeimage.c.function.CFunction;
-
 import com.oracle.graal.pointsto.infrastructure.ResolvedSignature;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.graal.pointsto.meta.HostedProviders;
 import com.oracle.svm.core.foreign.AbiUtils;
+import com.oracle.svm.core.foreign.DowncallStubGraph;
 import com.oracle.svm.core.foreign.DowncallStubsHolder;
 import com.oracle.svm.core.foreign.ForeignFunctionsRuntime;
 import com.oracle.svm.core.foreign.NativeEntryPointInfo;
 import com.oracle.svm.core.foreign.Target_jdk_internal_foreign_abi_NativeEntryPoint;
-import com.oracle.svm.jvmci.shared.code.AssignedLocation;
 import com.oracle.svm.jvmci.shared.code.SubstrateCallingConventionKind;
-import com.oracle.svm.jvmci.shared.code.SubstrateCallingConventionType;
 import com.oracle.svm.core.graal.snippets.CFunctionSnippets;
-import com.oracle.svm.core.thread.VMThreads;
 import com.oracle.svm.hosted.code.NonBytecodeMethod;
 import com.oracle.svm.hosted.code.SubstrateCompilationDirectives;
 import com.oracle.svm.shared.util.BasedOnJDKFile;
@@ -51,11 +47,9 @@ import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.util.GuestAccess;
 
 import jdk.graal.compiler.annotation.AnnotationValue;
-import jdk.graal.compiler.core.common.spi.ForeignCallDescriptor;
 import jdk.graal.compiler.core.common.type.StampFactory;
 import jdk.graal.compiler.core.common.type.StampPair;
 import jdk.graal.compiler.debug.DebugContext;
-import jdk.graal.compiler.java.FrameStateBuilder;
 import jdk.graal.compiler.nodes.CallTargetNode;
 import jdk.graal.compiler.nodes.CallTargetNode.InvokeKind;
 import jdk.graal.compiler.nodes.IndirectCallTargetNode;
@@ -158,57 +152,15 @@ class DowncallStub extends NonBytecodeMethod {
 
     @Override
     public StructuredGraph buildGraph(DebugContext debug, AnalysisMethod method, HostedProviders providers, Purpose purpose) {
-        AbiUtils abiUtils = AbiUtils.singleton();
-
         ForeignGraphKit kit = new ForeignGraphKit(debug, providers, method);
-        FrameStateBuilder state = kit.getFrameState();
-        boolean deoptimizationTarget = SubstrateCompilationDirectives.isDeoptTarget(method);
-        List<ValueNode> initialArguments = kit.getInitialArguments();
-        /*
-         * The downcall stub expects at least 2 args: (1) the C function address and (2) the
-         * captureMask
-         */
-        assert initialArguments.size() >= 2;
-
-        ValueNode runtimeNep = initialArguments.getLast();
-        List<ValueNode> arguments = initialArguments.subList(0, initialArguments.size() - 1);
-
-        AbiUtils.Adapter.Result.FullNativeAdaptation adapted = abiUtils.adapt(arguments, nepi);
-        for (var node : adapted.nodesToAppendToGraph()) {
-            kit.append(node);
-        }
-
-        ValueNode callAddress = adapted.getArgument(AbiUtils.Adapter.Extracted.CallTarget);
-
-        ForeignCallDescriptor captureFunction = null;
-        ValueNode captureMask = null;
-        ValueNode captureAddress = null;
-        if (nepi.capturesCallState()) {
-            captureFunction = ForeignFunctionsRuntime.CAPTURE_CALL_STATE;
-            captureMask = kit.createLoadField(runtimeNep,
-                            kit.getMetaAccess().lookupJavaField(ReflectionUtil.lookupField(Target_jdk_internal_foreign_abi_NativeEntryPoint.class, "captureMask")));
-            captureAddress = adapted.getArgument(AbiUtils.Adapter.Extracted.CaptureBufferAddress);
-        }
-
-        state.clearLocals();
-        SubstrateCallingConventionType cc = SubstrateCallingConventionType.makeCustom(true, adapted.parametersAssignment().toArray(AssignedLocation.EMPTY_ARRAY),
-                        adapted.returnsAssignment().toArray(AssignedLocation.EMPTY_ARRAY));
-
-        CFunction.Transition transition = nepi.skipsTransition() ? CFunction.Transition.NO_TRANSITION : CFunction.Transition.TO_NATIVE;
-
-        ValueNode returnValue = kit.createCFunctionCallWithCapture(
-                        callAddress,
-                        adapted.arguments(),
-                        ResolvedSignature.fromMethodType(adapted.callType(), kit.getMetaAccess()),
-                        VMThreads.StatusSupport.getNewThreadStatus(transition),
-                        deoptimizationTarget,
-                        cc,
-                        captureFunction,
-                        captureMask,
-                        captureAddress);
-
-        kit.createReturn(returnValue, nepi.methodType());
-
+        ValueNode captureMask = nepi.capturesCallState()
+                        ? kit.createLoadField(kit.getInitialArguments().getLast(),
+                                        kit.getMetaAccess().lookupJavaField(ReflectionUtil.lookupField(Target_jdk_internal_foreign_abi_NativeEntryPoint.class, "captureMask")))
+                        : null;
+        List<ValueNode> arguments = kit.getInitialArguments();
+        ValueNode result = DowncallStubGraph.emitCall(kit, nepi, arguments.subList(0, arguments.size() - 1), captureMask,
+                        SubstrateCompilationDirectives.isDeoptTarget(method));
+        kit.createReturn(result, nepi.methodType());
         return kit.finalizeGraph();
     }
 }

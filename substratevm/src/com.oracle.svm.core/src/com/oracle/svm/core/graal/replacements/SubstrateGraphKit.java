@@ -183,6 +183,12 @@ public class SubstrateGraphKit extends GraphKit {
 
     public ValueNode createCFunctionCallWithCapture(ValueNode targetAddress, List<ValueNode> args, Signature signature, int newThreadStatus, boolean emitDeoptTarget,
                     CallingConvention.Type convention, ForeignCallDescriptor captureFunction, ValueNode statesToCapture, ValueNode captureBuffer) {
+        return createCFunctionCallWithCapture(targetAddress, args, signature.toParameterTypes(null), signature.getReturnType(null), newThreadStatus, emitDeoptTarget,
+                        convention, captureFunction, statesToCapture, captureBuffer);
+    }
+
+    public ValueNode createCFunctionCallWithCapture(ValueNode targetAddress, List<ValueNode> args, JavaType[] parameterTypes, JavaType returnType, int newThreadStatus,
+                    boolean emitDeoptTarget, CallingConvention.Type convention, ForeignCallDescriptor captureFunction, ValueNode statesToCapture, ValueNode captureBuffer) {
         assert ((captureFunction == null) && (statesToCapture == null) && (captureBuffer == null)) ||
                         ((captureFunction != null) && (statesToCapture != null) && (captureBuffer != null));
 
@@ -205,11 +211,10 @@ public class SubstrateGraphKit extends GraphKit {
          * this invariant, some special handling is needed as we cannot rely on the native C
          * compiler doing this for us.
          */
-        JavaKind javaReturnKind = signature.getReturnKind();
+        JavaKind javaReturnKind = returnType.getJavaKind();
         JavaKind cReturnKind = javaReturnKind.getStackKind();
-        JavaType returnType = signature.getReturnType(null);
         Stamp returnStamp = returnStamp(returnType, cReturnKind);
-        InvokeNode invoke = createIndirectCall(targetAddress, args, signature.toParameterTypes(null), returnStamp, cReturnKind, convention);
+        InvokeNode invoke = createIndirectCall(targetAddress, args, parameterTypes, returnStamp, cReturnKind, convention);
 
         if (fixedStatesToCapture != null) {
             append(new CFunctionCaptureNode(captureFunction, fixedStatesToCapture, captureBuffer));
