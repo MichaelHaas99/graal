@@ -25,6 +25,7 @@
 
 package com.oracle.svm.interpreter;
 
+import static com.oracle.svm.core.graal.code.InterpreterAccessStubData.NO_STACK_OFFSET;
 import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 
 import java.util.Collection;
@@ -307,7 +308,7 @@ public abstract class InterpreterStubSection {
         InterpreterAccessStubData accessHelper = ImageSingletons.lookup(InterpreterAccessStubData.class);
 
         /* assuming that this is a virtual method, i.e. has a 'this' argument */
-        Object receiver = ((Pointer) Word.pointer(accessHelper.getGpArgumentAt(PreparedSignature.encodeArgumentType(JavaKind.Object, 0, true), enterData))).toObject();
+        Object receiver = ((Pointer) Word.pointer(accessHelper.getGpArgumentAt(0, NO_STACK_OFFSET, enterData))).toObject();
 
         DynamicHub hub = DynamicHub.fromClass(receiver.getClass());
         InterpreterResolvedObjectType thisType = (InterpreterResolvedObjectType) DynamicHubUtils.getInterpreterType(hub);
@@ -356,11 +357,9 @@ public abstract class InterpreterStubSection {
         } else {
             long rawResult = encodeReturnValue(plan.signature().getReturnKind(), result, ObjectReturnKind.NONE);
             if (plan.signature().getReturnKind().isNumericFloat()) {
-                int returnLocation = PreparedSignature.encodeArgumentType(JavaKind.Double, 0, true);
-                accessHelper.setFpArgumentAt(returnLocation, upcallData, rawResult);
+                accessHelper.setFpArgumentAt(0, NO_STACK_OFFSET, upcallData, rawResult);
             } else {
-                int returnLocation = PreparedSignature.encodeArgumentType(JavaKind.Long, 0, true);
-                writeUpcallGpResultToUpcallData(accessHelper, returnLocation, upcallData, rawResult);
+                writeUpcallGpResultToUpcallData(accessHelper, 0, upcallData, rawResult);
             }
         }
         return upcallData.rawValue();
@@ -371,10 +370,17 @@ public abstract class InterpreterStubSection {
         JavaKind sourceKind = PreparedSignature.getKind(argumentType);
         long raw;
         if (sourceKind.isNumericFloat()) {
-            raw = accessHelper.getFpArgumentAt(argumentType, enterData);
+            int register = PreparedSignature.getRegister(argumentType);
+            int stackOffset = PreparedSignature.getStackOffset(argumentType);
+            raw = accessHelper.getFpArgumentAt(register, stackOffset, enterData);
         } else {
             raw = readIncomingGpArgument(accessHelper, argumentType, enterData);
         }
+        return decodeIncomingArgument(raw, sourceKind, targetKind, objectKind);
+    }
+
+    @AlwaysInline("Performance")
+    private static Object decodeIncomingArgument(long raw, JavaKind sourceKind, JavaKind targetKind, ObjectArgumentKind objectKind) {
         return switch (targetKind) {
             case Boolean -> (raw & 0xff) != 0;
             case Byte -> (byte) raw;
@@ -413,7 +419,7 @@ public abstract class InterpreterStubSection {
             } else {
                 VMError.guarantee(kind == JavaKind.Long);
                 VMError.guarantee(!PreparedSignature.isWideFpReturn(preparedReturn));
-                writeUpcallGpResultToUpcallData(accessHelper, preparedReturn, upcallData, returnBuffer.readLong(offset));
+                writeUpcallGpResultToUpcallData(accessHelper, PreparedSignature.getRegister(preparedReturn), upcallData, returnBuffer.readLong(offset));
                 offset += Long.BYTES;
             }
         }
@@ -421,12 +427,14 @@ public abstract class InterpreterStubSection {
 
     @Uninterruptible(reason = SWITCH_TO_UNINTERRUPTIBLE)
     private static long readIncomingGpArgument(InterpreterAccessStubData accessHelper, int argumentType, Pointer enterData) {
-        return accessHelper.getGpArgumentAt(argumentType, enterData);
+        int register = PreparedSignature.getRegister(argumentType);
+        int stackOffset = PreparedSignature.getStackOffset(argumentType);
+        return accessHelper.getGpArgumentAt(register, stackOffset, enterData);
     }
 
     @Uninterruptible(reason = SWITCH_TO_UNINTERRUPTIBLE)
-    private static void writeUpcallGpResultToUpcallData(InterpreterAccessStubData accessHelper, int argumentType, Pointer upcallData, long value) {
-        accessHelper.setGpArgumentAtIncoming(argumentType, upcallData, value);
+    private static void writeUpcallGpResultToUpcallData(InterpreterAccessStubData accessHelper, int register, Pointer upcallData, long value) {
+        accessHelper.setGpArgumentAtIncoming(register, NO_STACK_OFFSET, upcallData, value);
     }
 
     public static long enterInterpreterForJNIUpcallArrayVirtual(JNIObjectHandle receiverOrClass, JNIMethodId methodId, Pointer array) throws InstantiationException {
@@ -757,6 +765,8 @@ public abstract class InterpreterStubSection {
             int cArgType = argumentTypes[i];
             JavaKind argKind = PreparedSignature.getKind(cArgType);
             if (argKind == JavaKind.Object) {
+                int register = PreparedSignature.getRegister(cArgType);
+                int stackOffset = PreparedSignature.getStackOffset(cArgType);
                 /*
                  * The GC is not aware of references in enterData, therefore they are replaced with
                  * object handles before allowing safepoints again.
@@ -764,11 +774,11 @@ public abstract class InterpreterStubSection {
                 long rawAddr = readIncomingGpArgument(accessHelper, cArgType, enterData);
                 Object obj = ((Pointer) Word.pointer(rawAddr)).toObject();
                 if (obj == null) {
-                    accessHelper.setGpArgumentAtIncoming(cArgType, enterData, 0L);
+                    accessHelper.setGpArgumentAtIncoming(register, stackOffset, enterData, 0L);
                 } else {
                     ThreadLocalInterpreterHandle threadLocalInterpreterHandle = handles.tryCreateNonNullUninterruptible(obj);
                     VMError.guarantee(threadLocalInterpreterHandle.isNonNull());
-                    accessHelper.setGpArgumentAtIncoming(cArgType, enterData, threadLocalInterpreterHandle.rawValue());
+                    accessHelper.setGpArgumentAtIncoming(register, stackOffset, enterData, threadLocalInterpreterHandle.rawValue());
                     handleCount++;
                 }
             }
@@ -935,37 +945,39 @@ public abstract class InterpreterStubSection {
                 Object arg = args[i];
                 int cArgType = argumentTypes[i];
                 JavaKind argKind = PreparedSignature.getKind(cArgType);
+                int register = PreparedSignature.getRegister(cArgType);
+                int stackOffset = PreparedSignature.getStackOffset(cArgType);
                 switch (argKind) {
                     case Boolean:
-                        accessHelper.setGpArgumentAtOutgoing(cArgType, leaveData, (boolean) arg ? 1 : 0);
+                        accessHelper.setGpArgumentAtOutgoing(register, stackOffset, leaveData, (boolean) arg ? 1 : 0);
                         break;
                     case Byte:
-                        accessHelper.setGpArgumentAtOutgoing(cArgType, leaveData, (byte) arg);
+                        accessHelper.setGpArgumentAtOutgoing(register, stackOffset, leaveData, (byte) arg);
                         break;
                     case Short:
-                        accessHelper.setGpArgumentAtOutgoing(cArgType, leaveData, (short) arg);
+                        accessHelper.setGpArgumentAtOutgoing(register, stackOffset, leaveData, (short) arg);
                         break;
                     case Char:
-                        accessHelper.setGpArgumentAtOutgoing(cArgType, leaveData, (char) arg);
+                        accessHelper.setGpArgumentAtOutgoing(register, stackOffset, leaveData, (char) arg);
                         break;
                     case Int:
-                        accessHelper.setGpArgumentAtOutgoing(cArgType, leaveData, (int) arg);
+                        accessHelper.setGpArgumentAtOutgoing(register, stackOffset, leaveData, (int) arg);
                         break;
                     case Long:
-                        accessHelper.setGpArgumentAtOutgoing(cArgType, leaveData, (long) arg);
+                        accessHelper.setGpArgumentAtOutgoing(register, stackOffset, leaveData, (long) arg);
                         break;
                     case Object: {
                         // objectToUntrackedPointer converts `null` to 0L but, the Java ABI expects
                         // it to be the heap-base null representation
                         Pointer val = arg == null ? KnownIntrinsics.heapBase() : Word.objectToUntrackedPointer(arg);
-                        accessHelper.setGpArgumentAtOutgoing(cArgType, leaveData, val.rawValue());
+                        accessHelper.setGpArgumentAtOutgoing(register, stackOffset, leaveData, val.rawValue());
                         break;
                     }
                     case Float:
-                        accessHelper.setFpArgumentAt(cArgType, leaveData, Float.floatToRawIntBits((float) arg));
+                        accessHelper.setFpArgumentAt(register, stackOffset, leaveData, Float.floatToRawIntBits((float) arg));
                         break;
                     case Double:
-                        accessHelper.setFpArgumentAt(cArgType, leaveData, Double.doubleToRawLongBits((double) arg));
+                        accessHelper.setFpArgumentAt(register, stackOffset, leaveData, Double.doubleToRawLongBits((double) arg));
                         break;
 
                     default:
@@ -1063,41 +1075,44 @@ public abstract class InterpreterStubSection {
                     Object receiverOrClass, boolean hasReceiver, JNIEnvironment jniEnvironment) {
         Pointer leaveData = leaveDataOnEntry;
         int[] argumentTypes = jniSignature.getArgumentTypes();
-        accessHelper.setGpArgumentAtOutgoingNative(argumentTypes[0], leaveData, jniEnvironment.rawValue());
-        accessHelper.setGpArgumentAtOutgoingNative(argumentTypes[1], leaveData, JNIMethodSupport.boxObjectInLocalHandle(receiverOrClass).rawValue());
+        accessHelper.setGpArgumentAtOutgoingNative(PreparedSignature.getRegister(argumentTypes[0]), PreparedSignature.getStackOffset(argumentTypes[0]), leaveData, jniEnvironment.rawValue());
+        accessHelper.setGpArgumentAtOutgoingNative(PreparedSignature.getRegister(argumentTypes[1]), PreparedSignature.getStackOffset(argumentTypes[1]), leaveData,
+                        JNIMethodSupport.boxObjectInLocalHandle(receiverOrClass).rawValue());
         int argCount = argumentTypes.length;
         int argsIndex = hasReceiver ? 1 : 0;
         for (int i = 2; i < argCount; i++) {
             Object arg = args[argsIndex++];
             int cArgType = argumentTypes[i];
             JavaKind argKind = PreparedSignature.getKind(cArgType);
+            int register = PreparedSignature.getRegister(cArgType);
+            int stackOffset = PreparedSignature.getStackOffset(cArgType);
             switch (argKind) {
                 case Boolean:
-                    accessHelper.setGpArgumentAtOutgoingNative(cArgType, leaveData, (boolean) arg ? 1 : 0);
+                    accessHelper.setGpArgumentAtOutgoingNative(register, stackOffset, leaveData, (boolean) arg ? 1 : 0);
                     break;
                 case Byte:
-                    accessHelper.setGpArgumentAtOutgoingNative(cArgType, leaveData, (byte) arg);
+                    accessHelper.setGpArgumentAtOutgoingNative(register, stackOffset, leaveData, (byte) arg);
                     break;
                 case Short:
-                    accessHelper.setGpArgumentAtOutgoingNative(cArgType, leaveData, (short) arg);
+                    accessHelper.setGpArgumentAtOutgoingNative(register, stackOffset, leaveData, (short) arg);
                     break;
                 case Char:
-                    accessHelper.setGpArgumentAtOutgoingNative(cArgType, leaveData, (char) arg);
+                    accessHelper.setGpArgumentAtOutgoingNative(register, stackOffset, leaveData, (char) arg);
                     break;
                 case Int:
-                    accessHelper.setGpArgumentAtOutgoingNative(cArgType, leaveData, (int) arg);
+                    accessHelper.setGpArgumentAtOutgoingNative(register, stackOffset, leaveData, (int) arg);
                     break;
                 case Long:
-                    accessHelper.setGpArgumentAtOutgoingNative(cArgType, leaveData, (long) arg);
+                    accessHelper.setGpArgumentAtOutgoingNative(register, stackOffset, leaveData, (long) arg);
                     break;
                 case Object:
-                    accessHelper.setGpArgumentAtOutgoingNative(cArgType, leaveData, JNIMethodSupport.boxObjectInLocalHandle(arg).rawValue());
+                    accessHelper.setGpArgumentAtOutgoingNative(register, stackOffset, leaveData, JNIMethodSupport.boxObjectInLocalHandle(arg).rawValue());
                     break;
                 case Float:
-                    accessHelper.setFpArgumentAtNative(cArgType, leaveData, Float.floatToRawIntBits((float) arg));
+                    accessHelper.setFpArgumentAt(register, stackOffset, leaveData, Float.floatToRawIntBits((float) arg));
                     break;
                 case Double:
-                    accessHelper.setFpArgumentAtNative(cArgType, leaveData, Double.doubleToRawLongBits((double) arg));
+                    accessHelper.setFpArgumentAt(register, stackOffset, leaveData, Double.doubleToRawLongBits((double) arg));
                     break;
 
                 default:
@@ -1219,26 +1234,28 @@ public abstract class InterpreterStubSection {
         JavaKind kind = PreparedSignature.getKind(argumentType);
         Object arg = args[argumentIndex];
         ArgumentAdaptation adaptation = PreparedSignature.getArgumentAdaptation(argumentType);
+        int register = PreparedSignature.getRegister(argumentType);
+        int stackOffset = PreparedSignature.getStackOffset(argumentType);
         switch (kind) {
             case Boolean -> {
                 VMError.guarantee(adaptation == ArgumentAdaptation.NONE);
-                accessHelper.setGpArgumentAtOutgoingNative(argumentType, leaveData, (boolean) arg ? 1 : 0);
+                accessHelper.setGpArgumentAtOutgoingNative(register, stackOffset, leaveData, (boolean) arg ? 1 : 0);
             }
             case Byte -> {
                 VMError.guarantee(adaptation == ArgumentAdaptation.NONE);
-                accessHelper.setGpArgumentAtOutgoingNative(argumentType, leaveData, (byte) arg);
+                accessHelper.setGpArgumentAtOutgoingNative(register, stackOffset, leaveData, (byte) arg);
             }
             case Short -> {
                 VMError.guarantee(adaptation == ArgumentAdaptation.NONE);
-                accessHelper.setGpArgumentAtOutgoingNative(argumentType, leaveData, (short) arg);
+                accessHelper.setGpArgumentAtOutgoingNative(register, stackOffset, leaveData, (short) arg);
             }
             case Char -> {
                 VMError.guarantee(adaptation == ArgumentAdaptation.NONE);
-                accessHelper.setGpArgumentAtOutgoingNative(argumentType, leaveData, (char) arg);
+                accessHelper.setGpArgumentAtOutgoingNative(register, stackOffset, leaveData, (char) arg);
             }
             case Int -> {
                 VMError.guarantee(adaptation == ArgumentAdaptation.NONE);
-                accessHelper.setGpArgumentAtOutgoingNative(argumentType, leaveData, (int) arg);
+                accessHelper.setGpArgumentAtOutgoingNative(register, stackOffset, leaveData, (int) arg);
             }
             case Long -> {
                 long value = switch (adaptation) {
@@ -1248,15 +1265,15 @@ public abstract class InterpreterStubSection {
                     case HEAP_ADDRESS -> Word.objectToUntrackedPointer(arg).rawValue() + (long) args[argumentIndex + 1];
                     default -> throw VMError.shouldNotReachHereAtRuntime();
                 };
-                accessHelper.setGpArgumentAtOutgoingNative(argumentType, leaveData, value);
+                accessHelper.setGpArgumentAtOutgoingNative(register, stackOffset, leaveData, value);
             }
             case Float -> {
                 VMError.guarantee(adaptation == ArgumentAdaptation.NONE);
-                accessHelper.setFpArgumentAtNative(argumentType, leaveData, Float.floatToRawIntBits((float) arg));
+                accessHelper.setFpArgumentAt(register, stackOffset, leaveData, Float.floatToRawIntBits((float) arg));
             }
             case Double -> {
                 VMError.guarantee(adaptation == ArgumentAdaptation.NONE);
-                accessHelper.setFpArgumentAtNative(argumentType, leaveData, Double.doubleToRawLongBits((double) arg));
+                accessHelper.setFpArgumentAt(register, stackOffset, leaveData, Double.doubleToRawLongBits((double) arg));
             }
             default -> throw VMError.shouldNotReachHereAtRuntime();
         }

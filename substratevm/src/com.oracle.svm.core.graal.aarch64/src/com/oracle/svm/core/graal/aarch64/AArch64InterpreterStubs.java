@@ -25,6 +25,7 @@
 package com.oracle.svm.core.graal.aarch64;
 
 import static com.oracle.svm.core.graal.aarch64.SubstrateAArch64RegisterConfig.fp;
+import static com.oracle.svm.core.graal.meta.ArgumentLayout.NO_REGISTER;
 import static com.oracle.svm.core.interpreter.InterpreterSupport.NATIVE_DOWNCALL_RETURNS_IN_BUFFER;
 import static com.oracle.svm.core.interpreter.InterpreterSupport.NATIVE_DOWNCALL_RETURNS_IN_FP_REGISTER;
 import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
@@ -62,12 +63,12 @@ import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.core.ReservedRegisters;
 import com.oracle.svm.core.SubstrateOptions;
+
 import com.oracle.svm.core.c.struct.OffsetOf;
 import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
 import com.oracle.svm.core.deopt.DeoptimizationSlotPacking;
 import com.oracle.svm.core.graal.code.InterpreterAccessStubData;
-import com.oracle.svm.core.graal.code.PreparedSignature;
 import com.oracle.svm.guest.staging.core.graal.meta.DynamicHubOffsets;
 import com.oracle.svm.core.graal.meta.InterpreterExecutionOffsets;
 import com.oracle.svm.guest.staging.core.heap.Heap;
@@ -80,9 +81,9 @@ import com.oracle.svm.jvmci.shared.meta.SharedMethod;
 import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalBytes;
 import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalFactory;
 import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.DisallowLayered;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
-import com.oracle.svm.shared.singletons.traits.BuiltinTraits.RuntimeAccessOnly;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.Duplicable;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.NumUtil;
@@ -854,7 +855,7 @@ public class AArch64InterpreterStubs {
         return OffsetOf.get(InterpreterDataAArch64.class, "AbiGpRet");
     }
 
-    @SingletonTraits(access = RuntimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = Duplicable.class, other = DisallowLayered.class)
+    @SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = Duplicable.class, other = DisallowLayered.class)
     public static class AArch64InterpreterAccessStubData implements InterpreterAccessStubData {
 
         /* Stable per-thread ABI state and buffered-return storage for interpreter FFM upcalls. */
@@ -909,10 +910,9 @@ public class AArch64InterpreterStubs {
 
         @Override
         @Uninterruptible(reason = REASON_RAW_POINTER, callerMustBe = true)
-        public long getGpArgumentAt(int cArgType, Pointer data) {
+        public long getGpArgumentAt(int register, int stackOffset, Pointer data) {
             InterpreterDataAArch64 p = (InterpreterDataAArch64) data;
-            int pos = PreparedSignature.isRegister(cArgType) ? PreparedSignature.getRegister(cArgType) : -1;
-            return switch (pos) {
+            return switch (register) {
                 case 0 -> p.getAbiGpArg0();
                 case 1 -> p.getAbiGpArg1();
                 case 2 -> p.getAbiGpArg2();
@@ -923,64 +923,68 @@ public class AArch64InterpreterStubs {
                 case 7 -> p.getAbiGpArg7();
                 case 8 -> p.getAbiGpRet();
                 default -> {
-                    VMError.guarantee(PreparedSignature.isStackSlot(cArgType));
+                    VMError.guarantee(register == NO_REGISTER && stackOffset != NO_STACK_OFFSET);
                     Pointer spVal = Word.pointer(p.getAbiSpReg());
-                    yield spVal.readLong(PreparedSignature.getStackOffset(cArgType));
+                    yield spVal.readLong(stackOffset);
                 }
             };
         }
 
         @Override
         @Uninterruptible(reason = REASON_RAW_POINTER, callerMustBe = true)
-        public void setGpArgumentAt(int cArgType, Pointer data, long val, boolean incoming) {
-            InterpreterDataAArch64 p = (InterpreterDataAArch64) data;
-            int pos = PreparedSignature.isRegister(cArgType) ? PreparedSignature.getRegister(cArgType) : -1;
-            if (pos >= 0 && pos <= 7) {
-                VMError.guarantee(PreparedSignature.isRegister(cArgType));
-                switch (pos) {
-                    case 0 -> p.setAbiGpArg0(val);
-                    case 1 -> p.setAbiGpArg1(val);
-                    case 2 -> p.setAbiGpArg2(val);
-                    case 3 -> p.setAbiGpArg3(val);
-                    case 4 -> p.setAbiGpArg4(val);
-                    case 5 -> p.setAbiGpArg5(val);
-                    case 6 -> p.setAbiGpArg6(val);
-                    case 7 -> p.setAbiGpArg7(val);
-                }
-                return;
-            }
-            VMError.guarantee(PreparedSignature.isStackSlot(cArgType));
-
-            Pointer spVal = Word.pointer(p.getAbiSpReg());
-            int offset = PreparedSignature.getStackOffset(cArgType);
-            VMError.guarantee(spVal.isNonNull());
-            VMError.guarantee(incoming || offset < InterpreterAccessStubData.getStackBufferSize());
-
-            spVal.writeLong(offset, val);
+        public void setGpArgumentAtIncoming(int register, int stackOffset, Pointer data, long val) {
+            setGpArgumentAt0(register, stackOffset, data, val, true);
         }
 
         @Override
         @Uninterruptible(reason = REASON_RAW_POINTER, callerMustBe = true)
-        public void setGpArgumentAtNative(int cArgType, Pointer data, long val, boolean incoming) {
-            int pos = PreparedSignature.isRegister(cArgType) ? PreparedSignature.getRegister(cArgType) : -1;
-            if (PreparedSignature.isRegister(cArgType) && pos == 8) {
+        public void setGpArgumentAtOutgoing(int register, int stackOffset, Pointer data, long val) {
+            setGpArgumentAt0(register, stackOffset, data, val, false);
+        }
+
+        @Uninterruptible(reason = REASON_RAW_POINTER, callerMustBe = true)
+        private static void setGpArgumentAt0(int register, int stackOffset, Pointer data, long val, boolean incoming) {
+            InterpreterDataAArch64 p = (InterpreterDataAArch64) data;
+            switch (register) {
+                case 0 -> p.setAbiGpArg0(val);
+                case 1 -> p.setAbiGpArg1(val);
+                case 2 -> p.setAbiGpArg2(val);
+                case 3 -> p.setAbiGpArg3(val);
+                case 4 -> p.setAbiGpArg4(val);
+                case 5 -> p.setAbiGpArg5(val);
+                case 6 -> p.setAbiGpArg6(val);
+                case 7 -> p.setAbiGpArg7(val);
+                default -> {
+                    VMError.guarantee(register == NO_REGISTER && stackOffset != NO_STACK_OFFSET);
+
+                    Pointer spVal = Word.pointer(p.getAbiSpReg());
+                    VMError.guarantee(spVal.isNonNull());
+                    VMError.guarantee(incoming || stackOffset < InterpreterAccessStubData.getStackBufferSize());
+
+                    spVal.writeLong(stackOffset, val);
+                }
+            }
+        }
+
+        @Override
+        @Uninterruptible(reason = REASON_RAW_POINTER, callerMustBe = true)
+        public void setGpArgumentAtOutgoingNative(int register, int stackOffset, Pointer data, long val) {
+            if (register == 8) {
                 /*
                  * AArch64 uses r8 for the indirect-result address. Store it in the otherwise
                  * unused GP return slot; the native leave stub loads it into r8 before the call.
                  */
-                VMError.guarantee(!incoming);
                 ((InterpreterDataAArch64) data).setAbiGpRet(val);
                 return;
             }
-            setGpArgumentAt(cArgType, data, val, incoming);
+            setGpArgumentAt0(register, stackOffset, data, val, false);
         }
 
         @Override
         @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-        public long getFpArgumentAt(int cArgType, Pointer data) {
+        public long getFpArgumentAt(int register, int stackOffset, Pointer data) {
             InterpreterDataAArch64 p = (InterpreterDataAArch64) data;
-            int pos = PreparedSignature.isRegister(cArgType) ? PreparedSignature.getRegister(cArgType) : -1;
-            return switch (pos) {
+            return switch (register) {
                 case 0 -> p.getAbiFpArg0();
                 case 1 -> p.getAbiFpArg1();
                 case 2 -> p.getAbiFpArg2();
@@ -990,19 +994,18 @@ public class AArch64InterpreterStubs {
                 case 6 -> p.getAbiFpArg6();
                 case 7 -> p.getAbiFpArg7();
                 default -> {
-                    VMError.guarantee(PreparedSignature.isStackSlot(cArgType));
+                    VMError.guarantee(register == NO_REGISTER && stackOffset != NO_STACK_OFFSET);
                     Pointer spVal = Word.pointer(p.getAbiSpReg());
-                    yield spVal.readLong(PreparedSignature.getStackOffset(cArgType));
+                    yield spVal.readLong(stackOffset);
                 }
             };
         }
 
         @Override
         @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-        public void setFpArgumentAt(int cArgType, Pointer data, long val) {
+        public void setFpArgumentAt(int register, int stackOffset, Pointer data, long val) {
             InterpreterDataAArch64 p = (InterpreterDataAArch64) data;
-            int pos = PreparedSignature.isRegister(cArgType) ? PreparedSignature.getRegister(cArgType) : -1;
-            switch (pos) {
+            switch (register) {
                 case 0 -> p.setAbiFpArg0(val);
                 case 1 -> p.setAbiFpArg1(val);
                 case 2 -> p.setAbiFpArg2(val);
@@ -1012,29 +1015,16 @@ public class AArch64InterpreterStubs {
                 case 6 -> p.setAbiFpArg6(val);
                 case 7 -> p.setAbiFpArg7(val);
                 default -> {
-                    VMError.guarantee(PreparedSignature.isStackSlot(cArgType));
+                    VMError.guarantee(register == NO_REGISTER && stackOffset != NO_STACK_OFFSET);
 
                     Pointer spVal = Word.pointer(p.getAbiSpReg());
-                    int offset = PreparedSignature.getStackOffset(cArgType);
 
                     VMError.guarantee(spVal.isNonNull());
-                    VMError.guarantee(offset < InterpreterAccessStubData.getStackBufferSize());
+                    VMError.guarantee(stackOffset < InterpreterAccessStubData.getStackBufferSize());
 
-                    spVal.writeLong(offset, val);
+                    spVal.writeLong(stackOffset, val);
                 }
             }
-        }
-
-        @Override
-        @Uninterruptible(reason = REASON_RAW_POINTER, callerMustBe = true)
-        public long getGpReturn(Pointer data) {
-            return ((InterpreterDataAArch64) data).getAbiGpRet();
-        }
-
-        @Override
-        @Uninterruptible(reason = REASON_RAW_POINTER, callerMustBe = true)
-        public void setGpReturn(Pointer data, long gpReturn) {
-            ((InterpreterDataAArch64) data).setAbiGpRet(gpReturn);
         }
 
         @Override

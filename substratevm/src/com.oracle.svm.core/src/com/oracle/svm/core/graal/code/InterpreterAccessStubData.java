@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2024, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2024, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -26,8 +26,7 @@ package com.oracle.svm.core.graal.code;
 
 import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 
-import org.graalvm.nativeimage.Platform;
-import org.graalvm.nativeimage.impl.InternalPlatform;
+import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.word.Pointer;
 
 import com.oracle.svm.core.SubstrateTarget;
@@ -47,13 +46,17 @@ public interface InterpreterAccessStubData {
     int MAX_ARGUMENT_HANDLES = 255;
     int JNI_LEAVE_STUB_PREFIX_ARGUMENTS = 2;
     int JAVA_LEAVE_STUB_DEOPT_SLOT = 1;
-    int AMD64_WINDOWS_NATIVE_SHADOW_ARGUMENTS = 4;
+    int NO_STACK_OFFSET = -1;
 
     @Fold
     static int getStackBufferSize() {
-        int windowsAMD64ShadowArguments = Platform.includedIn(InternalPlatform.WINDOWS_BASE.class) ? AMD64_WINDOWS_NATIVE_SHADOW_ARGUMENTS : 0;
-        int stackBufferSlots = MAX_ARGUMENT_HANDLES + JNI_LEAVE_STUB_PREFIX_ARGUMENTS + JAVA_LEAVE_STUB_DEOPT_SLOT + windowsAMD64ShadowArguments;
-        return NumUtil.roundUp(stackBufferSlots * Long.BYTES, SubstrateTarget.singleton().stackAlignment);
+        int stackBufferSlots = ImageSingletons.lookup(InterpreterAccessStubData.class).getMaxStackBufferSlots();
+        int stackBufferSize = stackBufferSlots * SubstrateTarget.getWordSize();
+        return NumUtil.roundUp(stackBufferSize, SubstrateTarget.singleton().stackAlignment);
+    }
+
+    default int getMaxStackBufferSlots() {
+        return MAX_ARGUMENT_HANDLES + JNI_LEAVE_STUB_PREFIX_ARGUMENTS + JAVA_LEAVE_STUB_DEOPT_SLOT;
     }
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
@@ -63,47 +66,22 @@ public interface InterpreterAccessStubData {
     void setStackSize(Pointer data, int stackSize, boolean saveStackSizeInDeoptSlot);
 
     @Uninterruptible(reason = REASON_RAW_POINTER, callerMustBe = true)
-    long getGpArgumentAt(int cArgType, Pointer data);
+    long getGpArgumentAt(int register, int stackOffset, Pointer data);
 
     @Uninterruptible(reason = REASON_RAW_POINTER, callerMustBe = true)
-    default void setGpArgumentAtOutgoing(int cArgType, Pointer data, long val) {
-        setGpArgumentAt(cArgType, data, val, false);
-    }
+    void setGpArgumentAtOutgoing(int register, int stackOffset, Pointer data, long val);
 
     @Uninterruptible(reason = REASON_RAW_POINTER, callerMustBe = true)
-    default void setGpArgumentAtOutgoingNative(int cArgType, Pointer data, long val) {
-        setGpArgumentAtNative(cArgType, data, val, false);
-    }
+    void setGpArgumentAtOutgoingNative(int register, int stackOffset, Pointer data, long val);
 
     @Uninterruptible(reason = REASON_RAW_POINTER, callerMustBe = true)
-    default void setGpArgumentAtNative(int cArgType, Pointer data, long val, boolean incoming) {
-        setGpArgumentAt(cArgType, data, val, incoming);
-    }
-
-    @Uninterruptible(reason = REASON_RAW_POINTER, callerMustBe = true)
-    default void setGpArgumentAtIncoming(int cArgType, Pointer data, long val) {
-        setGpArgumentAt(cArgType, data, val, true);
-    }
-
-    @Uninterruptible(reason = REASON_RAW_POINTER, callerMustBe = true)
-    void setGpArgumentAt(int cArgType, Pointer data, long val, boolean incoming);
+    void setGpArgumentAtIncoming(int register, int stackOffset, Pointer data, long val);
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    long getFpArgumentAt(int cArgType, Pointer data);
+    long getFpArgumentAt(int register, int stackOffset, Pointer data);
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    void setFpArgumentAt(int cArgType, Pointer data, long val);
-
-    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    default void setFpArgumentAtNative(int cArgType, Pointer data, long val) {
-        setFpArgumentAt(cArgType, data, val);
-    }
-
-    @Uninterruptible(reason = REASON_RAW_POINTER, callerMustBe = true)
-    long getGpReturn(Pointer data);
-
-    @Uninterruptible(reason = REASON_RAW_POINTER, callerMustBe = true)
-    void setGpReturn(Pointer data, long gpReturn);
+    void setFpArgumentAt(int register, int stackOffset, Pointer data, long val);
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     Pointer getFFMUpcallData();

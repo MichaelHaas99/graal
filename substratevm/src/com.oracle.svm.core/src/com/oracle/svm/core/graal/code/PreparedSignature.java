@@ -24,6 +24,8 @@
  */
 package com.oracle.svm.core.graal.code;
 
+import static com.oracle.svm.core.graal.code.InterpreterAccessStubData.NO_STACK_OFFSET;
+import static com.oracle.svm.core.graal.meta.ArgumentLayout.NO_REGISTER;
 import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 
 import java.util.Arrays;
@@ -156,7 +158,7 @@ public final class PreparedSignature {
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public static boolean isStackSlot(int argType) {
-        return !isRegister(argType);
+        return !isRegister(argType) && getKind(argType) != JavaKind.Void;
     }
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
@@ -182,14 +184,12 @@ public final class PreparedSignature {
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public static int getRegister(int argType) {
-        assert isRegister(argType);
-        return getValue(argType);
+        return isRegister(argType) ? getValue(argType) : NO_REGISTER;
     }
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public static int getStackOffset(int argType) {
-        assert isStackSlot(argType);
-        return getValue(argType);
+        return isStackSlot(argType) ? getValue(argType) : NO_STACK_OFFSET;
     }
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
