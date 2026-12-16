@@ -26,6 +26,16 @@
 package com.oracle.svm.interpreter;
 
 import static com.oracle.svm.core.graal.code.InterpreterAccessStubData.NO_STACK_OFFSET;
+import static com.oracle.svm.espresso.classfile.Constants.JVM_ArrayType_Boolean;
+import static com.oracle.svm.espresso.classfile.Constants.JVM_ArrayType_Byte;
+import static com.oracle.svm.espresso.classfile.Constants.JVM_ArrayType_Char;
+import static com.oracle.svm.espresso.classfile.Constants.JVM_ArrayType_Double;
+import static com.oracle.svm.espresso.classfile.Constants.JVM_ArrayType_Float;
+import static com.oracle.svm.espresso.classfile.Constants.JVM_ArrayType_Int;
+import static com.oracle.svm.espresso.classfile.Constants.JVM_ArrayType_Long;
+import static com.oracle.svm.espresso.classfile.Constants.JVM_ArrayType_Object;
+import static com.oracle.svm.espresso.classfile.Constants.JVM_ArrayType_Short;
+import static com.oracle.svm.espresso.classfile.Constants.JVM_ArrayType_Void;
 import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 
 import java.util.Collection;
@@ -348,7 +358,7 @@ public abstract class InterpreterStubSection {
                 returnBuffer = accessHelper.getFFMUpcallReturnBuffer(upcallData);
                 arguments[i] = returnBuffer.rawValue();
             } else {
-                arguments[i] = readIncomingArgument(accessHelper, enterData, argumentType, PreparedSignature.getKind(argumentType), ObjectArgumentKind.NONE);
+                arguments[i] = readForeignUpcallArgument(accessHelper, enterData, argumentType);
             }
         }
 
@@ -357,14 +367,24 @@ public abstract class InterpreterStubSection {
         if (plan.buffersReturn()) {
             copyReturnBufferToUpcallData(accessHelper, upcallData, returnBuffer, plan.preparedReturns());
         } else {
-            long rawResult = encodeReturnValue(plan.signature().getReturnKind(), result, ObjectReturnKind.NONE);
-            if (plan.signature().getReturnKind().isNumericFloat()) {
+            int returnKind = plan.signature().getReturnKind().getBasicType();
+            long rawResult = encodeReturnValue(returnKind, result, ObjectReturnKind.NONE);
+            if (isFloatingPointArgument(returnKind)) {
                 accessHelper.setFpArgumentAt(0, NO_STACK_OFFSET, upcallData, rawResult);
             } else {
                 writeUpcallGpResultToUpcallData(accessHelper, 0, upcallData, rawResult);
             }
         }
         return upcallData.rawValue();
+    }
+
+    @AlwaysInline("Performance")
+    private static Object readForeignUpcallArgument(InterpreterAccessStubData accessHelper, Pointer enterData, int argumentType) {
+        int basicType = PreparedSignature.getKind(argumentType).getBasicType();
+        int register = PreparedSignature.getRegister(argumentType);
+        int stackOffset = PreparedSignature.getStackOffset(argumentType);
+        long raw = isFloatingPointArgument(basicType) ? accessHelper.getFpArgumentAt(register, stackOffset, enterData) : readIncomingGpArgument(accessHelper, register, stackOffset, enterData);
+        return decodeIncomingArgument(raw, basicType, basicType, ObjectArgumentKind.NONE);
     }
 
     @AlwaysInline("Performance")
@@ -376,21 +396,21 @@ public abstract class InterpreterStubSection {
             int stackOffset = PreparedSignature.getStackOffset(argumentType);
             raw = accessHelper.getFpArgumentAt(register, stackOffset, enterData);
         } else {
-            raw = readIncomingGpArgument(accessHelper, argumentType, enterData);
+            raw = readIncomingGpArgument(accessHelper, PreparedSignature.getRegister(argumentType), PreparedSignature.getStackOffset(argumentType), enterData);
         }
-        return decodeIncomingArgument(raw, sourceKind, targetKind, objectKind);
+        return decodeIncomingArgument(raw, sourceKind.getBasicType(), targetKind.getBasicType(), objectKind);
     }
 
     @AlwaysInline("Performance")
-    private static Object decodeIncomingArgument(long raw, JavaKind sourceKind, JavaKind targetKind, ObjectArgumentKind objectKind) {
+    private static Object decodeIncomingArgument(long raw, int sourceKind, int targetKind, ObjectArgumentKind objectKind) {
         return switch (targetKind) {
-            case Boolean -> (raw & 0xff) != 0;
-            case Byte -> (byte) raw;
-            case Short -> (short) raw;
-            case Char -> (char) raw;
-            case Int -> (int) raw;
-            case Long -> raw;
-            case Object -> switch (objectKind) {
+            case JVM_ArrayType_Boolean -> (raw & 0xff) != 0;
+            case JVM_ArrayType_Byte -> (byte) raw;
+            case JVM_ArrayType_Short -> (short) raw;
+            case JVM_ArrayType_Char -> (char) raw;
+            case JVM_ArrayType_Int -> (int) raw;
+            case JVM_ArrayType_Long -> raw;
+            case JVM_ArrayType_Object -> switch (objectKind) {
                 case JNI_HANDLE -> JNIObjectHandles.getObject(Word.pointer(raw));
                 case INTERPRETER_HANDLE -> {
                     ThreadLocalInterpreterHandle handle = Word.pointer(raw);
@@ -399,8 +419,8 @@ public abstract class InterpreterStubSection {
                 default -> throw VMError.shouldNotReachHereAtRuntime();
             };
             // JNI varargs promote float arguments to double.
-            case Float -> sourceKind == JavaKind.Double ? (float) Double.longBitsToDouble(raw) : Float.intBitsToFloat((int) raw);
-            case Double -> Double.longBitsToDouble(raw);
+            case JVM_ArrayType_Float -> sourceKind == JVM_ArrayType_Double ? (float) Double.longBitsToDouble(raw) : Float.intBitsToFloat((int) raw);
+            case JVM_ArrayType_Double -> Double.longBitsToDouble(raw);
             default -> throw VMError.shouldNotReachHereAtRuntime();
         };
     }
@@ -428,15 +448,13 @@ public abstract class InterpreterStubSection {
     }
 
     @Uninterruptible(reason = SWITCH_TO_UNINTERRUPTIBLE)
-    private static long readIncomingGpArgument(InterpreterAccessStubData accessHelper, int argumentType, Pointer enterData) {
-        int register = PreparedSignature.getRegister(argumentType);
-        int stackOffset = PreparedSignature.getStackOffset(argumentType);
-        return accessHelper.getGpArgumentAt(register, stackOffset, enterData);
+    private static void writeUpcallGpResultToUpcallData(InterpreterAccessStubData accessHelper, int register, Pointer upcallData, long value) {
+        accessHelper.setGpArgumentAtIncoming(register, NO_STACK_OFFSET, upcallData, value);
     }
 
     @Uninterruptible(reason = SWITCH_TO_UNINTERRUPTIBLE)
-    private static void writeUpcallGpResultToUpcallData(InterpreterAccessStubData accessHelper, int register, Pointer upcallData, long value) {
-        accessHelper.setGpArgumentAtIncoming(register, NO_STACK_OFFSET, upcallData, value);
+    private static long readIncomingGpArgument(InterpreterAccessStubData accessHelper, int register, int stackOffset, Pointer enterData) {
+        return accessHelper.getGpArgumentAt(register, stackOffset, enterData);
     }
 
     public static long enterInterpreterForJNIUpcallArrayVirtual(JNIObjectHandle receiverOrClass, JNIMethodId methodId, Pointer array) throws InstantiationException {
@@ -500,9 +518,9 @@ public abstract class InterpreterStubSection {
     private static long enterInterpreterForJNIUpcall(InterpreterResolvedJavaMethod method, Object[] args, CallKind callKind) {
         Object result = CremaSupport.singleton().execute(method, args, callKind);
         if (method.isConstructor()) {
-            return encodeReturnValue(JavaKind.Object, args[0], ObjectReturnKind.HANDLE);
+            return encodeReturnValue(JVM_ArrayType_Object, args[0], ObjectReturnKind.HANDLE);
         }
-        return encodeReturnValue(method.getPreparedSignature().getReturnKind(), result, ObjectReturnKind.HANDLE);
+        return encodeReturnValue(method.getPreparedSignature().getReturnKind().getBasicType(), result, ObjectReturnKind.HANDLE);
     }
 
     private static Object[] createJNIUpcallArgs(InterpreterResolvedJavaMethod method) {
@@ -582,7 +600,11 @@ public abstract class InterpreterStubSection {
         for (; targetArgumentIndex < targetArgumentTypes.length; targetArgumentIndex++, sourceArgumentIndex++) {
             int sourceArgType = sourceArgumentTypes[sourceArgumentIndex];
             JavaKind targetKind = PreparedSignature.getKind(targetArgumentTypes[targetArgumentIndex]);
-            args[targetArgumentIndex] = readIncomingArgument(accessHelper, jniEnterData, sourceArgType, targetKind, ObjectArgumentKind.JNI_HANDLE);
+            int sourceKind = PreparedSignature.getKind(sourceArgType).getBasicType();
+            int register = PreparedSignature.getRegister(sourceArgType);
+            int stackOffset = PreparedSignature.getStackOffset(sourceArgType);
+            long raw = isFloatingPointArgument(sourceKind) ? accessHelper.getFpArgumentAt(register, stackOffset, jniEnterData) : readIncomingGpArgument(accessHelper, register, stackOffset, jniEnterData);
+            args[targetArgumentIndex] = decodeIncomingArgument(raw, sourceKind, targetKind.getBasicType(), ObjectArgumentKind.JNI_HANDLE);
         }
         return args;
     }
@@ -667,46 +689,46 @@ public abstract class InterpreterStubSection {
 
     @AlwaysInline("Performance")
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    private static long encodeReturnValue(JavaKind returnKind, Object retVal, ObjectReturnKind objectKind) {
+    private static long encodeReturnValue(int returnKind, Object retVal, ObjectReturnKind objectKind) {
         /*
          * A return-type mismatch violates an interpreter invariant. Fail with a fatal VM error from
          * the explicit assertions instead of leaking a ClassCastException from this internal VM
          * method.
          */
         return switch (returnKind) {
-            case Boolean -> {
+            case JVM_ArrayType_Boolean -> {
                 InterpreterUtil.assertion(retVal instanceof Boolean, "invalid return type");
                 yield ((Boolean) retVal) ? 1 : 0;
             }
-            case Byte -> {
+            case JVM_ArrayType_Byte -> {
                 InterpreterUtil.assertion(retVal instanceof Byte, "invalid return type");
                 yield ((Byte) retVal).longValue();
             }
-            case Short -> {
+            case JVM_ArrayType_Short -> {
                 InterpreterUtil.assertion(retVal instanceof Short, "invalid return type");
                 yield ((Short) retVal).longValue();
             }
-            case Char -> {
+            case JVM_ArrayType_Char -> {
                 InterpreterUtil.assertion(retVal instanceof Character, "invalid return type");
                 yield ((Character) retVal).charValue();
             }
-            case Int -> {
+            case JVM_ArrayType_Int -> {
                 InterpreterUtil.assertion(retVal instanceof Integer, "invalid return type");
                 yield ((Integer) retVal).longValue();
             }
-            case Long -> {
+            case JVM_ArrayType_Long -> {
                 InterpreterUtil.assertion(retVal instanceof Long, "invalid return type");
                 yield (Long) retVal;
             }
-            case Float -> {
+            case JVM_ArrayType_Float -> {
                 InterpreterUtil.assertion(retVal instanceof Float, "invalid return type");
                 yield Float.floatToRawIntBits((float) retVal);
             }
-            case Double -> {
+            case JVM_ArrayType_Double -> {
                 InterpreterUtil.assertion(retVal instanceof Double, "invalid return type");
                 yield Double.doubleToRawLongBits((double) retVal);
             }
-            case Object -> switch (objectKind) {
+            case JVM_ArrayType_Object -> switch (objectKind) {
                 case HANDLE -> JNIObjectHandles.createLocal(retVal).rawValue();
                 case OOP -> {
                     /*
@@ -723,7 +745,7 @@ public abstract class InterpreterStubSection {
                 }
                 default -> throw VMError.shouldNotReachHereAtRuntime();
             };
-            case Void -> 0;
+            case JVM_ArrayType_Void -> 0;
             default -> throw VMError.shouldNotReachHereAtRuntime();
         };
     }
@@ -773,7 +795,7 @@ public abstract class InterpreterStubSection {
                  * The GC is not aware of references in enterData, therefore they are replaced with
                  * object handles before allowing safepoints again.
                  */
-                long rawAddr = readIncomingGpArgument(accessHelper, cArgType, enterData);
+                long rawAddr = readIncomingGpArgument(accessHelper, register, stackOffset, enterData);
                 Object obj = ((Pointer) Word.pointer(rawAddr)).toObject();
                 if (obj == null) {
                     accessHelper.setGpArgumentAtIncoming(register, stackOffset, enterData, 0L);
@@ -793,7 +815,7 @@ public abstract class InterpreterStubSection {
          * a virtual thread to migrate, so enterData must not be accessed after the interpreter
          * returns. Return the raw result directly instead.
          */
-        return encodeReturnValue(compiledSignature.getReturnKind(), retVal, ObjectReturnKind.OOP);
+        return encodeReturnValue(interpreterMethod.getReturnBasicType(), retVal, ObjectReturnKind.OOP);
     }
 
     @Uninterruptible(reason = "Switch to interruptible code.", mayBeInlined = true, calleeMustBe = false)
@@ -852,7 +874,7 @@ public abstract class InterpreterStubSection {
     @Uninterruptible(reason = REASON_DEOPT_INSTALLED_CODE)
     public static Object leaveInterpreter(CFunctionPointer compiledEntryPoint, InterpreterResolvedJavaMethod seedMethod, Object[] args) {
         PreparedSignature compiledSignature = seedMethod.getPreparedSignature();
-        return leaveInterpreter(compiledEntryPoint, args, compiledSignature);
+        return leaveInterpreter(compiledEntryPoint, args, compiledSignature, seedMethod.getReturnBasicType());
     }
 
     /**
@@ -865,18 +887,18 @@ public abstract class InterpreterStubSection {
     @Uninterruptible(reason = REASON_DEOPT_INSTALLED_CODE)
     public static Object leaveInterpreterOSR(CFunctionPointer compiledEntryPoint, InterpreterResolvedJavaMethod seedMethod) {
         PreparedSignature compiledSignature = seedMethod.getPreparedSignature();
-        return leaveInterpreter(compiledEntryPoint, null, compiledSignature);
+        return leaveInterpreter(compiledEntryPoint, null, compiledSignature, seedMethod.getReturnBasicType());
     }
 
     @Uninterruptible(reason = REASON_DEOPT_INSTALLED_CODE)
-    private static Object leaveInterpreter(CFunctionPointer compiledEntryPoint, Object[] args, PreparedSignature compiledSignature) {
+    private static Object leaveInterpreter(CFunctionPointer compiledEntryPoint, Object[] args, PreparedSignature compiledSignature, int returnKind) {
         VMError.guarantee(compiledSignature != null);
         InterpreterAccessStubData accessHelper = ImageSingletons.lookup(InterpreterAccessStubData.class);
         Pointer leaveData = StackValue.get(accessHelper.allocateStubDataSize());
 
         writeStackBufferToLeaveData(accessHelper, leaveData);
         // GR-55022: Stack overflow check should be done here
-        return leaveInterpreter0(compiledEntryPoint, args, compiledSignature, accessHelper, leaveData);
+        return leaveInterpreter0(compiledEntryPoint, args, compiledSignature, accessHelper, leaveData, returnKind);
     }
 
     @AlwaysInline("Performance")
@@ -889,6 +911,11 @@ public abstract class InterpreterStubSection {
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     static ArgumentLayout getArgumentLayout() {
         return ImageSingletons.lookup(InterpreterStubSection.class).argumentLayout;
+    }
+
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    private static boolean isFloatingPointArgument(int basicType) {
+        return basicType == JVM_ArrayType_Float || basicType == JVM_ArrayType_Double;
     }
 
     @AlwaysInline("Performance")
@@ -908,12 +935,12 @@ public abstract class InterpreterStubSection {
 
     @AlwaysInline("Performance")
     @Uninterruptible(reason = "Uses raw object pointers.", mayBeInlined = true)
-    private static Object decodeReturnValue(JavaKind returnKind, long rawReturnValue, ObjectReturnKind objectKind) {
-        if (returnKind == JavaKind.Boolean) {
+    private static Object decodeReturnValue(int returnKind, long rawReturnValue, ObjectReturnKind objectKind) {
+        if (returnKind == JVM_ArrayType_Boolean) {
             return (rawReturnValue & 0xff) != 0 ? Boolean.TRUE : Boolean.FALSE;
-        } else if (returnKind == JavaKind.Void) {
+        } else if (returnKind == JVM_ArrayType_Void) {
             return null;
-        } else if (returnKind == JavaKind.Object && objectKind == ObjectReturnKind.OOP) {
+        } else if (returnKind == JVM_ArrayType_Object && objectKind == ObjectReturnKind.OOP) {
             return ((Pointer) Word.pointer(rawReturnValue)).toObject();
         } else {
             return decodeReturnValueInterruptibly(returnKind, rawReturnValue, objectKind);
@@ -921,20 +948,20 @@ public abstract class InterpreterStubSection {
     }
 
     @Uninterruptible(reason = "Switch to interruptible code to decode other return values.", calleeMustBe = false)
-    private static Object decodeReturnValueInterruptibly(JavaKind returnKind, long rawReturnValue, ObjectReturnKind objectKind) {
+    private static Object decodeReturnValueInterruptibly(int returnKind, long rawReturnValue, ObjectReturnKind objectKind) {
         return decodeReturnValueInterruptibly0(returnKind, rawReturnValue, objectKind);
     }
 
-    private static Object decodeReturnValueInterruptibly0(JavaKind returnKind, long rawReturnValue, ObjectReturnKind objectKind) {
+    private static Object decodeReturnValueInterruptibly0(int returnKind, long rawReturnValue, ObjectReturnKind objectKind) {
         return switch (returnKind) {
-            case Byte -> (byte) rawReturnValue;
-            case Short -> (short) rawReturnValue;
-            case Char -> (char) rawReturnValue;
-            case Int -> (int) rawReturnValue;
-            case Long -> rawReturnValue;
-            case Float -> Float.intBitsToFloat((int) rawReturnValue);
-            case Double -> Double.longBitsToDouble(rawReturnValue);
-            case Object -> {
+            case JVM_ArrayType_Byte -> (byte) rawReturnValue;
+            case JVM_ArrayType_Short -> (short) rawReturnValue;
+            case JVM_ArrayType_Char -> (char) rawReturnValue;
+            case JVM_ArrayType_Int -> (int) rawReturnValue;
+            case JVM_ArrayType_Long -> rawReturnValue;
+            case JVM_ArrayType_Float -> Float.intBitsToFloat((int) rawReturnValue);
+            case JVM_ArrayType_Double -> Double.longBitsToDouble(rawReturnValue);
+            case JVM_ArrayType_Object -> {
                 VMError.guarantee(objectKind == ObjectReturnKind.HANDLE);
                 yield JNIMethodSupport.unboxHandle(Word.pointer(rawReturnValue));
             }
@@ -943,7 +970,7 @@ public abstract class InterpreterStubSection {
     }
 
     @Uninterruptible(reason = "References are put on the stack which the GC is unaware of.")
-    private static Object leaveInterpreter0(CFunctionPointer compiledEntryPoint, Object[] args, PreparedSignature compiledSignature, InterpreterAccessStubData accessHelper, Pointer leaveData) {
+    private static Object leaveInterpreter0(CFunctionPointer compiledEntryPoint, Object[] args, PreparedSignature compiledSignature, InterpreterAccessStubData accessHelper, Pointer leaveData, int returnKind) {
         int[] argumentTypes = compiledSignature.getArgumentTypes();
 
         if (args != null) {
@@ -993,16 +1020,15 @@ public abstract class InterpreterStubSection {
             }
         }
 
-        return invokePrepared(compiledEntryPoint, compiledSignature, accessHelper, leaveData);
+        return invokePrepared(compiledEntryPoint, compiledSignature, accessHelper, leaveData, returnKind);
     }
 
     @Uninterruptible(reason = "References are put on the stack which the GC is unaware of.")
-    private static Object invokePrepared(CFunctionPointer compiledEntryPoint, PreparedSignature compiledSignature, InterpreterAccessStubData accessHelper, Pointer leaveData) {
+    private static Object invokePrepared(CFunctionPointer compiledEntryPoint, PreparedSignature compiledSignature, InterpreterAccessStubData accessHelper, Pointer leaveData, int returnKind) {
         int stackSize = writeStackSizeToLeaveData(accessHelper, leaveData, compiledSignature, true);
         assert stackSize > 0 : "Stack size should include deopt slot.";
         VMError.guarantee(compiledEntryPoint.isNonNull());
-        JavaKind returnKind = compiledSignature.getReturnKind();
-        boolean returnInFpRegister = returnKind == JavaKind.Float || returnKind == JavaKind.Double;
+        boolean returnInFpRegister = isFloatingPointArgument(returnKind);
         /*
          * leaveData should no longer be accessed by accessHelper after the stub call. This is
          * because leaveData is a pointer to the stack which may become invalid when virtual threads
@@ -1010,7 +1036,7 @@ public abstract class InterpreterStubSection {
          */
         long rawReturnValue = leaveInterpreterStub(compiledEntryPoint, leaveData, stackSize, returnInFpRegister);
 
-        return decodeReturnValue(compiledSignature.getReturnKind(), rawReturnValue, ObjectReturnKind.OOP);
+        return decodeReturnValue(returnKind, rawReturnValue, ObjectReturnKind.OOP);
     }
 
     @DeoptStub(stubType = DeoptStub.StubType.InterpreterNativeDowncallStub)
@@ -1028,9 +1054,9 @@ public abstract class InterpreterStubSection {
 
     @AlwaysInline("Performance")
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    private static byte getNativeDowncallReturnFlags(JavaKind returnKind, boolean returnsInBuffer) {
+    private static byte getNativeDowncallReturnFlags(int returnKind, boolean returnsInBuffer) {
         byte returnFlags = 0;
-        if (returnKind == JavaKind.Float || returnKind == JavaKind.Double) {
+        if (isFloatingPointArgument(returnKind)) {
             returnFlags |= InterpreterSupport.NATIVE_DOWNCALL_RETURNS_IN_FP_REGISTER;
         }
         if (returnsInBuffer) {
@@ -1063,7 +1089,7 @@ public abstract class InterpreterStubSection {
                 InterpreterAccessStubData accessHelper = ImageSingletons.lookup(InterpreterAccessStubData.class);
                 Pointer leaveData = StackValue.get(accessHelper.allocateStubDataSize());
                 writeStackBufferToLeaveData(accessHelper, leaveData);
-                result = leaveInterpreterForJNIDowncall(nativeEntryPoint, args, jniSignature, accessHelper, leaveData, receiverOrClass, target.hasReceiver(), JNIMethodSupport.environment());
+                result = leaveInterpreterForJNIDowncall(nativeEntryPoint, args, jniSignature, accessHelper, leaveData, receiverOrClass, target.hasReceiver(), seedMethod.getReturnBasicType(), JNIMethodSupport.environment());
             } finally {
                 JNIMethodSupport.nativeCallEpilogue(handleFrame);
             }
@@ -1079,7 +1105,7 @@ public abstract class InterpreterStubSection {
     @Uninterruptible(reason = REASON_DEOPT_INSTALLED_CODE)
     public static Object leaveInterpreterForJNIDowncall(CFunctionPointer nativeEntryPoint, Object[] args, PreparedSignature jniSignature, InterpreterAccessStubData accessHelper,
                     Pointer leaveDataOnEntry,
-                    Object receiverOrClass, boolean hasReceiver, JNIEnvironment jniEnvironment) {
+                    Object receiverOrClass, boolean hasReceiver, int returnKind, JNIEnvironment jniEnvironment) {
         Pointer leaveData = leaveDataOnEntry;
         int[] argumentTypes = jniSignature.getArgumentTypes();
         accessHelper.setGpArgumentAtOutgoingNative(PreparedSignature.getRegister(argumentTypes[0]), PreparedSignature.getStackOffset(argumentTypes[0]), leaveData, jniEnvironment.rawValue());
@@ -1129,7 +1155,6 @@ public abstract class InterpreterStubSection {
 
         int stackSize = writeStackSizeToLeaveData(accessHelper, leaveData, jniSignature, false);
         VMError.guarantee(nativeEntryPoint.isNonNull());
-        JavaKind returnKind = jniSignature.getReturnKind();
         byte returnFlags = getNativeDowncallReturnFlags(returnKind, false);
         Pointer leaveDataArgument = leaveData;
         /*
@@ -1146,14 +1171,14 @@ public abstract class InterpreterStubSection {
     }
 
     @Uninterruptible(reason = SWITCH_TO_UNINTERRUPTIBLE)
-    public static Object leaveInterpreterForForeignDowncall(ForeignDowncallPlan plan, Object[] arguments, int captureMask) {
+    public static Object leaveInterpreterForForeignDowncall(ForeignDowncallPlan plan, Object[] arguments, int captureMask, int returnKind) {
         PreparedSignature signature = plan.signature();
         VMError.guarantee(signature.getArgumentTypes().length == arguments.length - 1,
                         "The trailing NativeEntryPoint argument is not represented in the prepared signature");
         InterpreterAccessStubData accessHelper = ImageSingletons.lookup(InterpreterAccessStubData.class);
         Pointer leaveData = StackValue.get(accessHelper.allocateStubDataSize());
         writeStackBufferToLeaveData(accessHelper, leaveData);
-        return leaveInterpreterForForeignDowncall0(plan, arguments, captureMask, signature, accessHelper, leaveData);
+        return leaveInterpreterForForeignDowncall0(plan, arguments, captureMask, signature, returnKind, accessHelper, leaveData);
     }
 
     /**
@@ -1163,7 +1188,7 @@ public abstract class InterpreterStubSection {
      */
     @Uninterruptible(reason = REASON_REFERENCES_ON_STACK)
     private static Object leaveInterpreterForForeignDowncall0(ForeignDowncallPlan plan,
-                    Object[] args, int captureMask, PreparedSignature signature,
+                    Object[] args, int captureMask, PreparedSignature signature, int returnKind,
                     InterpreterAccessStubData accessHelper, Pointer leaveDataOnEntry) {
 
         Pointer leaveData = leaveDataOnEntry;
@@ -1201,7 +1226,6 @@ public abstract class InterpreterStubSection {
         }
 
         VMError.guarantee(nativeEntryPoint.isNonNull());
-        JavaKind returnKind = signature.getReturnKind();
         boolean needsReturnBuffer = plan.needsReturnBuffer();
         VMError.guarantee(needsReturnBuffer == returnBuffer.isNonNull());
         byte returnFlags = getNativeDowncallReturnFlags(returnKind, needsReturnBuffer);
@@ -1461,7 +1485,8 @@ final class InterpreterForeignFunctionsSupportImpl implements InterpreterForeign
 
     @Override
     public Object linkToNative(ForeignDowncallPlan plan, Object[] arguments, int captureMask) {
-        return InterpreterStubSection.leaveInterpreterForForeignDowncall(plan, arguments, captureMask);
+        int returnKind = plan.signature().getReturnKind().getBasicType();
+        return InterpreterStubSection.leaveInterpreterForForeignDowncall(plan, arguments, captureMask, returnKind);
     }
 
     @Override
