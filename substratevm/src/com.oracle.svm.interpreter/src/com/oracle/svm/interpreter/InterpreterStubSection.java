@@ -508,22 +508,32 @@ public abstract class InterpreterStubSection {
         if (method.isConstructor()) {
             return encodeReturnValue(JVM_ArrayType_Object, args[0], ObjectReturnKind.HANDLE);
         }
-        return encodeReturnValue(method.getPreparedSignature().getReturnKind().getBasicType(), result, ObjectReturnKind.HANDLE);
+        return encodeReturnValue(method.getReturnBasicType(), result, ObjectReturnKind.HANDLE);
     }
 
     private static Object[] createJNIUpcallArgs(InterpreterResolvedJavaMethod method) {
-        int[] argumentTypes = method.getPreparedSignature().getArgumentTypes();
-        return new Object[argumentTypes.length];
+        return new Object[method.getArgumentCount()];
+    }
+
+    private static int promoteJNIUpcallArgument(int basicType) {
+        return switch (basicType) {
+            // C varargs promote sub-words to int (C99, 6.5.2.2-6).
+            case JVM_ArrayType_Boolean, JVM_ArrayType_Byte, JVM_ArrayType_Short, JVM_ArrayType_Char -> JVM_ArrayType_Int;
+            // C varargs promote float to double (C99, 6.5.2.2-6).
+            case JVM_ArrayType_Float -> JVM_ArrayType_Double;
+            // JNI object arguments are handles represented as machine words.
+            default -> basicType;
+        };
     }
 
     private static Object[] prepareJNIUpcallArgsFromArray(JNIObjectHandle receiverOrClass, InterpreterResolvedJavaMethod method, Pointer array, boolean readDoubleForFloat)
                     throws InstantiationException {
         int offset = 0;
-        int[] argumentTypes = method.getPreparedSignature().getArgumentTypes();
-        Object[] args = new Object[argumentTypes.length];
+        Object[] args = createJNIUpcallArgs(method);
         int index = prepareJNIUpcallReceiver(receiverOrClass, method, args);
-        for (int i = index; i < argumentTypes.length; i++) {
-            args[i] = readJNIUpcallArray(array, offset, PreparedSignature.getKind(argumentTypes[i]), readDoubleForFloat);
+        for (int i = index; i < args.length; i++) {
+            int basicType = method.getArgumentBasicType(i);
+            args[i] = readJNIUpcallArray(array, offset, basicType, readDoubleForFloat);
             offset += SubstrateTarget.getWordSize();
         }
         return args;
@@ -553,19 +563,19 @@ public abstract class InterpreterStubSection {
     }
 
     @AlwaysInline("Performance")
-    private static Object readJNIUpcallArray(Pointer array, int offset, JavaKind kind, boolean readDoubleForFloat) {
-        return switch (kind) {
-            case Boolean -> array.readByte(offset) != 0;
-            case Byte -> array.readByte(offset);
-            case Short -> array.readShort(offset);
-            case Char -> array.readChar(offset);
-            case Int -> array.readInt(offset);
-            case Long -> array.readLong(offset);
-            case Float -> readDoubleForFloat
+    private static Object readJNIUpcallArray(Pointer array, int offset, int basicType, boolean readDoubleForFloat) {
+        return switch (basicType) {
+            case JVM_ArrayType_Boolean -> array.readByte(offset) != 0;
+            case JVM_ArrayType_Byte -> array.readByte(offset);
+            case JVM_ArrayType_Short -> array.readShort(offset);
+            case JVM_ArrayType_Char -> array.readChar(offset);
+            case JVM_ArrayType_Int -> array.readInt(offset);
+            case JVM_ArrayType_Long -> array.readLong(offset);
+            case JVM_ArrayType_Float -> readDoubleForFloat
                             ? (float) array.readDouble(offset)
                             : array.readFloat(offset);
-            case Double -> array.readDouble(offset);
-            case Object -> JNIObjectHandles.getObject(array.readWord(offset));
+            case JVM_ArrayType_Double -> array.readDouble(offset);
+            case JVM_ArrayType_Object -> JNIObjectHandles.getObject(array.readWord(offset));
             default -> throw VMError.shouldNotReachHereAtRuntime();
         };
     }
@@ -573,52 +583,62 @@ public abstract class InterpreterStubSection {
     private static Object[] prepareJNIUpcallArgsFromVarargs(JNIObjectHandle receiverOrClass, InterpreterResolvedJavaMethod method, Pointer jniEnterData, boolean nonVirtual)
                     throws InstantiationException {
         InterpreterAccessStubData accessHelper = ImageSingletons.lookup(InterpreterAccessStubData.class);
-        int[] targetArgumentTypes = method.getPreparedSignature().getArgumentTypes();
-        int[] sourceArgumentTypes = InterpreterSupport.singleton().prepareJNIUpcallVarargsSignature(method.getSignature(), method.getDeclaringClass(),
-                        nonVirtual)
-                        .getArgumentTypes();
+        int sourceLeadingArgumentCount = nonVirtual ? 4 : 3;
+        int argumentIndex = sourceLeadingArgumentCount;
+        int gpIndex = sourceLeadingArgumentCount;
+        int fpIndex = 0;
+        ArgumentLayout argumentLayout = getArgumentLayout();
+        int stackOffset = argumentLayout.getInitialArgumentStackOffset(true);
         Object[] args = createJNIUpcallArgs(method);
         int targetArgumentIndex = prepareJNIUpcallReceiver(receiverOrClass, method, args);
         /*
          * Varargs JNI calls start with JNIEnv, the receiver/class handle, and the jmethodID. The
          * non-virtual variants have one additional class handle before the jmethodID that selects the
          * implementation class, so Java arguments start after 4 native arguments instead of 3.
-         */
-        int sourceArgumentIndex = (nonVirtual ? 4 : 3);
-        for (; targetArgumentIndex < targetArgumentTypes.length; targetArgumentIndex++, sourceArgumentIndex++) {
-            int sourceArgType = sourceArgumentTypes[sourceArgumentIndex];
-            JavaKind targetKind = PreparedSignature.getKind(targetArgumentTypes[targetArgumentIndex]);
-            int sourceKind = PreparedSignature.getKind(sourceArgType).getBasicType();
-            int register = PreparedSignature.getRegister(sourceArgType);
-            int stackOffset = PreparedSignature.getStackOffset(sourceArgType);
-            long raw = isFloatingPointArgument(sourceKind) ? accessHelper.getFpArgumentAt(register, stackOffset, jniEnterData) : readIncomingGpArgument(accessHelper, register, stackOffset, jniEnterData);
-            args[targetArgumentIndex] = decodeIncomingArgument(raw, sourceKind, targetKind.getBasicType(), ObjectArgumentKind.JNI_HANDLE);
+        */
+        for (; targetArgumentIndex < args.length; targetArgumentIndex++) {
+            int targetKind = method.getArgumentBasicType(targetArgumentIndex);
+            int sourceKind = promoteJNIUpcallArgument(targetKind);
+            boolean floatingPoint = isFloatingPointArgument(sourceKind);
+            int register = argumentLayout.getArgumentRegisterIndex(true, floatingPoint, argumentIndex, gpIndex, fpIndex);
+            int argumentStackOffset = getArgumentStackOffset(argumentLayout, true, sourceKind, register, stackOffset);
+            stackOffset = advanceStackOffset(argumentLayout, true, sourceKind, argumentStackOffset, stackOffset);
+            long raw;
+            if (floatingPoint) {
+                raw = accessHelper.getFpArgumentAt(register, argumentStackOffset, jniEnterData);
+                fpIndex++;
+            } else {
+                raw = readIncomingGpArgument(accessHelper, register, argumentStackOffset, jniEnterData);
+                gpIndex++;
+            }
+            args[targetArgumentIndex] = decodeIncomingArgument(raw, sourceKind, targetKind, ObjectArgumentKind.JNI_HANDLE);
+            argumentIndex++;
         }
         return args;
     }
 
     private static Object[] prepareJNIUpcallArgsFromVaList(JNIObjectHandle receiverOrClass, InterpreterResolvedJavaMethod method, Pointer vaList) throws InstantiationException {
-        int[] argumentTypes = method.getPreparedSignature().getArgumentTypes();
         Object[] args = createJNIUpcallArgs(method);
         int index = prepareJNIUpcallReceiver(receiverOrClass, method, args);
-        for (int i = index; i < argumentTypes.length; i++) {
-            args[i] = readJNIUpcallVaList(vaList, PreparedSignature.getKind(argumentTypes[i]));
+        for (int i = index; i < args.length; i++) {
+            int basicType = method.getArgumentBasicType(i);
+            args[i] = readJNIUpcallVaList(vaList, basicType);
         }
         return args;
     }
 
     @AlwaysInline("Performance")
-    private static Object readJNIUpcallVaList(Pointer vaList, JavaKind kind) {
-        return switch (kind) {
-            case Boolean -> readJNIUpcallVaListBoolean(vaList);
-            case Byte -> readJNIUpcallVaListByte(vaList);
-            case Short -> readJNIUpcallVaListShort(vaList);
-            case Char -> readJNIUpcallVaListChar(vaList);
-            case Int -> readJNIUpcallVaListInt(vaList);
-            case Long -> readJNIUpcallVaListLong(vaList);
-            case Object -> JNIObjectHandles.getObject(Word.pointer(readJNIUpcallVaListLong(vaList)));
-            case Float -> readJNIUpcallVaListFloat(vaList);
-            case Double -> readJNIUpcallVaListDouble(vaList);
+    private static Object readJNIUpcallVaList(Pointer vaList, int basicType) {
+        return switch (basicType) {
+            case JVM_ArrayType_Boolean -> readJNIUpcallVaListBoolean(vaList);
+            case JVM_ArrayType_Byte -> readJNIUpcallVaListByte(vaList);
+            case JVM_ArrayType_Short -> readJNIUpcallVaListShort(vaList);
+            case JVM_ArrayType_Char -> readJNIUpcallVaListChar(vaList);
+            case JVM_ArrayType_Int -> readJNIUpcallVaListInt(vaList);
+            case JVM_ArrayType_Long -> readJNIUpcallVaListLong(vaList);
+            case JVM_ArrayType_Object -> JNIObjectHandles.getObject(Word.pointer(readJNIUpcallVaListLong(vaList)));
+            case JVM_ArrayType_Float -> readJNIUpcallVaListFloat(vaList);
+            case JVM_ArrayType_Double -> readJNIUpcallVaListDouble(vaList);
             default -> throw VMError.shouldNotReachHereAtRuntime();
         };
     }
