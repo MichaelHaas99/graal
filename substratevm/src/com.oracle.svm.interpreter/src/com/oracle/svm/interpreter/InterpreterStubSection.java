@@ -883,39 +883,36 @@ public abstract class InterpreterStubSection {
 
     @Uninterruptible(reason = REASON_DEOPT_INSTALLED_CODE)
     public static Object leaveInterpreter(CFunctionPointer compiledEntryPoint, InterpreterResolvedJavaMethod seedMethod, Object[] args) {
-        PreparedSignature compiledSignature = seedMethod.getPreparedSignature();
-        return leaveInterpreter(compiledEntryPoint, args, compiledSignature, seedMethod.getReturnBasicType());
+        return leaveInterpreterImpl(compiledEntryPoint, seedMethod, args);
     }
 
     /**
      * Enters Ristretto OSR-compiled code without marshaling Java method-entry arguments.
      *
      * The OSR graph must not read Java ABI parameters. It materializes live locals and monitors through
-     * {@code RistrettoOSRSupport}'s thread-local transfer state instead. The original prepared signature is
+     * {@code RistrettoOSRSupport}'s thread-local transfer state instead. The method signature is
      * still used for the return kind and for the outgoing stack area size required by the leave stub.
      */
     @Uninterruptible(reason = REASON_DEOPT_INSTALLED_CODE)
     public static Object leaveInterpreterOSR(CFunctionPointer compiledEntryPoint, InterpreterResolvedJavaMethod seedMethod) {
-        PreparedSignature compiledSignature = seedMethod.getPreparedSignature();
-        return leaveInterpreter(compiledEntryPoint, null, compiledSignature, seedMethod.getReturnBasicType());
+        return leaveInterpreterImpl(compiledEntryPoint, seedMethod, null);
     }
 
     @Uninterruptible(reason = REASON_DEOPT_INSTALLED_CODE)
-    private static Object leaveInterpreter(CFunctionPointer compiledEntryPoint, Object[] args, PreparedSignature compiledSignature, int returnKind) {
-        VMError.guarantee(compiledSignature != null);
+    private static Object leaveInterpreterImpl(CFunctionPointer compiledEntryPoint, InterpreterResolvedJavaMethod seedMethod, Object[] args) {
         InterpreterAccessStubData accessHelper = ImageSingletons.lookup(InterpreterAccessStubData.class);
         Pointer leaveData = StackValue.get(accessHelper.allocateStubDataSize());
 
         writeStackBufferToLeaveData(accessHelper, leaveData);
         // GR-55022: Stack overflow check should be done here
-        return leaveInterpreter0(compiledEntryPoint, args, compiledSignature, accessHelper, leaveData, returnKind);
+        return leaveInterpreter0(compiledEntryPoint, args, seedMethod, accessHelper, leaveData);
     }
 
     @AlwaysInline("Performance")
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    private static int getStackSize(PreparedSignature compiledSignature) {
+    private static int getStackSize(int stackOffset) {
         InterpreterStubSection stubSection = ImageSingletons.lookup(InterpreterStubSection.class);
-        return NumUtil.roundUp(compiledSignature.getStackSize(), stubSection.target.stackAlignment);
+        return NumUtil.roundUp(stackOffset, stubSection.target.stackAlignment);
     }
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
@@ -950,8 +947,8 @@ public abstract class InterpreterStubSection {
 
     @AlwaysInline("Performance")
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    private static int writeStackSizeToLeaveData(InterpreterAccessStubData accessHelper, Pointer leaveData, PreparedSignature signature, boolean saveStackSizeInDeoptSlot) {
-        int stackSize = getStackSize(signature);
+    private static int writeStackSizeToLeaveData(InterpreterAccessStubData accessHelper, Pointer leaveData, int stackOffset, boolean saveStackSizeInDeoptSlot) {
+        int stackSize = getStackSize(stackOffset);
         VMError.guarantee(stackSize <= InterpreterAccessStubData.getStackBufferSize(), "Interpreter stack buffer capacity exceeded.");
         accessHelper.setStackSize(leaveData, stackSize, saveStackSizeInDeoptSlot);
         return stackSize;
@@ -994,62 +991,72 @@ public abstract class InterpreterStubSection {
     }
 
     @Uninterruptible(reason = "References are put on the stack which the GC is unaware of.")
-    private static Object leaveInterpreter0(CFunctionPointer compiledEntryPoint, Object[] args, PreparedSignature compiledSignature, InterpreterAccessStubData accessHelper, Pointer leaveData, int returnKind) {
-        int[] argumentTypes = compiledSignature.getArgumentTypes();
+    private static Object leaveInterpreter0(CFunctionPointer compiledEntryPoint, Object[] args, InterpreterResolvedJavaMethod method,
+                    InterpreterAccessStubData accessHelper, Pointer leaveData) {
+        int gpIndex = 0;
+        int fpIndex = 0;
+        ArgumentLayout argumentLayout = getArgumentLayout();
+        int stackOffset = argumentLayout.getInitialArgumentStackOffset(false);
 
-        if (args != null) {
-            int argCount = argumentTypes.length;
-            for (int i = 0; i < argCount; i++) {
+        int argCount = method.getArgumentCount();
+        for (int i = 0; i < argCount; i++) {
+            int argKind = method.getArgumentBasicType(i);
+            boolean floatingPoint = isFloatingPointArgument(argKind);
+            int register = argumentLayout.getArgumentRegisterIndex(false, floatingPoint, i, gpIndex, fpIndex);
+            int argumentStackOffset = getArgumentStackOffset(argumentLayout, false, argKind, register, stackOffset);
+            stackOffset = advanceStackOffset(argumentLayout, false, argKind, argumentStackOffset, stackOffset);
+            if (args != null) {
                 Object arg = args[i];
-                int cArgType = argumentTypes[i];
-                JavaKind argKind = PreparedSignature.getKind(cArgType);
-                int register = PreparedSignature.getRegister(cArgType);
-                int stackOffset = PreparedSignature.getStackOffset(cArgType);
                 switch (argKind) {
-                    case Boolean:
-                        accessHelper.setGpArgumentAtOutgoing(register, stackOffset, leaveData, (boolean) arg ? 1 : 0);
+                    case JVM_ArrayType_Boolean:
+                        accessHelper.setGpArgumentAtOutgoing(register, argumentStackOffset, leaveData, (boolean) arg ? 1 : 0);
                         break;
-                    case Byte:
-                        accessHelper.setGpArgumentAtOutgoing(register, stackOffset, leaveData, (byte) arg);
+                    case JVM_ArrayType_Byte:
+                        accessHelper.setGpArgumentAtOutgoing(register, argumentStackOffset, leaveData, (byte) arg);
                         break;
-                    case Short:
-                        accessHelper.setGpArgumentAtOutgoing(register, stackOffset, leaveData, (short) arg);
+                    case JVM_ArrayType_Short:
+                        accessHelper.setGpArgumentAtOutgoing(register, argumentStackOffset, leaveData, (short) arg);
                         break;
-                    case Char:
-                        accessHelper.setGpArgumentAtOutgoing(register, stackOffset, leaveData, (char) arg);
+                    case JVM_ArrayType_Char:
+                        accessHelper.setGpArgumentAtOutgoing(register, argumentStackOffset, leaveData, (char) arg);
                         break;
-                    case Int:
-                        accessHelper.setGpArgumentAtOutgoing(register, stackOffset, leaveData, (int) arg);
+                    case JVM_ArrayType_Int:
+                        accessHelper.setGpArgumentAtOutgoing(register, argumentStackOffset, leaveData, (int) arg);
                         break;
-                    case Long:
-                        accessHelper.setGpArgumentAtOutgoing(register, stackOffset, leaveData, (long) arg);
+                    case JVM_ArrayType_Long:
+                        accessHelper.setGpArgumentAtOutgoing(register, argumentStackOffset, leaveData, (long) arg);
                         break;
-                    case Object: {
+                    case JVM_ArrayType_Object: {
                         // objectToUntrackedPointer converts `null` to 0L but, the Java ABI expects
                         // it to be the heap-base null representation
                         Pointer val = arg == null ? KnownIntrinsics.heapBase() : Word.objectToUntrackedPointer(arg);
-                        accessHelper.setGpArgumentAtOutgoing(register, stackOffset, leaveData, val.rawValue());
+                        accessHelper.setGpArgumentAtOutgoing(register, argumentStackOffset, leaveData, val.rawValue());
                         break;
                     }
-                    case Float:
-                        accessHelper.setFpArgumentAt(register, stackOffset, leaveData, Float.floatToRawIntBits((float) arg));
+                    case JVM_ArrayType_Float:
+                        accessHelper.setFpArgumentAt(register, argumentStackOffset, leaveData, Float.floatToRawIntBits((float) arg));
                         break;
-                    case Double:
-                        accessHelper.setFpArgumentAt(register, stackOffset, leaveData, Double.doubleToRawLongBits((double) arg));
+                    case JVM_ArrayType_Double:
+                        accessHelper.setFpArgumentAt(register, argumentStackOffset, leaveData, Double.doubleToRawLongBits((double) arg));
                         break;
 
                     default:
                         throw VMError.shouldNotReachHereAtRuntime();
                 }
             }
+            if (floatingPoint) {
+                fpIndex++;
+            } else {
+                gpIndex++;
+            }
         }
 
-        return invokePrepared(compiledEntryPoint, compiledSignature, accessHelper, leaveData, returnKind);
+        return invokePrepared(compiledEntryPoint, accessHelper, leaveData, stackOffset, method.getReturnBasicType());
     }
 
     @Uninterruptible(reason = "References are put on the stack which the GC is unaware of.")
-    private static Object invokePrepared(CFunctionPointer compiledEntryPoint, PreparedSignature compiledSignature, InterpreterAccessStubData accessHelper, Pointer leaveData, int returnKind) {
-        int stackSize = writeStackSizeToLeaveData(accessHelper, leaveData, compiledSignature, true);
+    private static Object invokePrepared(CFunctionPointer compiledEntryPoint, InterpreterAccessStubData accessHelper, Pointer leaveData, int stackOffset, int returnKind) {
+        int stackSize = writeStackSizeToLeaveData(accessHelper, leaveData, stackOffset, true);
         assert stackSize > 0 : "Stack size should include deopt slot.";
         VMError.guarantee(compiledEntryPoint.isNonNull());
         boolean returnInFpRegister = isFloatingPointArgument(returnKind);
@@ -1177,7 +1184,7 @@ public abstract class InterpreterStubSection {
             }
         }
 
-        int stackSize = writeStackSizeToLeaveData(accessHelper, leaveData, jniSignature, false);
+        int stackSize = writeStackSizeToLeaveData(accessHelper, leaveData, jniSignature.getStackSize(), false);
         VMError.guarantee(nativeEntryPoint.isNonNull());
         byte returnFlags = getNativeDowncallReturnFlags(returnKind, false);
         Pointer leaveDataArgument = leaveData;
@@ -1253,7 +1260,7 @@ public abstract class InterpreterStubSection {
         boolean needsReturnBuffer = plan.needsReturnBuffer();
         VMError.guarantee(needsReturnBuffer == returnBuffer.isNonNull());
         byte returnFlags = getNativeDowncallReturnFlags(returnKind, needsReturnBuffer);
-        int stackSize = writeStackSizeToLeaveData(accessHelper, leaveData, signature, false);
+        int stackSize = writeStackSizeToLeaveData(accessHelper, leaveData, signature.getStackSize(), false);
 
         Pointer currentSp = KnownIntrinsics.readStackPointer();
         VMError.guarantee(leaveData.aboveOrEqual(currentSp));
