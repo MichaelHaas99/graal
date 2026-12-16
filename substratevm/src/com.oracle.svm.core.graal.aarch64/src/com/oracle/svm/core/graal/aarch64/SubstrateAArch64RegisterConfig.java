@@ -24,6 +24,8 @@
  */
 package com.oracle.svm.core.graal.aarch64;
 
+import static com.oracle.svm.core.graal.meta.ArgumentLayout.NO_REGISTER;
+import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 import static com.oracle.svm.shared.util.VMError.shouldNotReachHereUnexpectedInput;
 import static com.oracle.svm.shared.util.VMError.unsupportedFeature;
 import static jdk.vm.ci.aarch64.AArch64.allRegisters;
@@ -80,10 +82,12 @@ import com.oracle.svm.jvmci.shared.code.AssignedLocation;
 import com.oracle.svm.core.graal.code.SubstrateCallingConvention;
 import com.oracle.svm.jvmci.shared.code.SubstrateCallingConventionKind;
 import com.oracle.svm.jvmci.shared.code.SubstrateCallingConventionType;
+import com.oracle.svm.core.graal.meta.ArgumentLayout;
 import com.oracle.svm.core.graal.meta.SubstrateRegisterConfig;
+import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.util.NumUtil;
 import com.oracle.svm.shared.util.VMError;
 
-import jdk.graal.compiler.core.common.NumUtil;
 import jdk.vm.ci.aarch64.AArch64;
 import jdk.vm.ci.code.CallingConvention;
 import jdk.vm.ci.code.CallingConvention.Type;
@@ -104,7 +108,6 @@ public class SubstrateAArch64RegisterConfig implements SubstrateRegisterConfig {
 
     private final ConfigKind configKind;
     private final TargetDescription target;
-    private final int nativeParamsStackOffset;
     private final List<Register> generalParameterRegs;
     private final List<Register> fpParameterRegs;
     private final List<Register> allocatableRegs;
@@ -113,6 +116,8 @@ public class SubstrateAArch64RegisterConfig implements SubstrateRegisterConfig {
     private final MetaAccessProvider metaAccess;
     private final boolean preserveFramePointer;
     public static final Register fp = r29;
+
+    private final AArch64ArgumentLayout argumentLayout;
 
     @SuppressWarnings("this-escape")
     public SubstrateAArch64RegisterConfig(ConfigKind config, MetaAccessProvider metaAccess, TargetDescription target, boolean preserveFramePointer) {
@@ -131,8 +136,7 @@ public class SubstrateAArch64RegisterConfig implements SubstrateRegisterConfig {
          */
         generalParameterRegs = List.of(r0, r1, r2, r3, r4, r5, r6, r7);
         fpParameterRegs = List.of(v0, v1, v2, v3, v4, v5, v6, v7);
-
-        nativeParamsStackOffset = 0;
+        argumentLayout = new AArch64ArgumentLayout(generalParameterRegs.size(), fpParameterRegs.size(), Platform.includedIn(Platform.DARWIN.class));
 
         ArrayList<Register> regs = new ArrayList<>(allRegisters);
         regs.remove(ReservedRegisters.singleton().getFrameRegister()); // sp
@@ -250,37 +254,30 @@ public class SubstrateAArch64RegisterConfig implements SubstrateRegisterConfig {
     private int javaStackParameterAssignment(ValueKindFactory<?> valueKindFactory, AllocatableValue[] locations, int index, JavaKind kind, int currentStackOffset, boolean isOutgoing) {
         /* All parameters within Java are assigned slots of at least 8 bytes */
         ValueKind<?> valueKind = valueKindFactory.getValueKind(kind.getStackKind());
-        int alignment = Math.max(valueKind.getPlatformKind().getSizeInBytes(), target.wordSize);
+        int slotSize = argumentLayout.getArgumentStackSlotSize(false, valueKind.getPlatformKind().getSizeInBytes());
         locations[index] = StackSlot.get(valueKind, currentStackOffset, !isOutgoing);
-        return currentStackOffset + alignment;
+        return currentStackOffset + slotSize;
     }
 
     /**
      * The Linux calling convention expects stack arguments to be aligned to at least 8 bytes, but
-     * any unused padding bits have unspecified values.
+     * any unused padding bits have unspecified values. The Darwin calling convention aligns stack
+     * arguments to their argument kind.
      *
      * For more details, see <a
      * href=https://github.com/ARM-software/abi-aa/blob/d6e9abbc5e9cdcaa0467d8187eec0049b44044c4/aapcs64/aapcs64.rst#parameter-passing-rules>the
-     * AArch64 procedure call standard</a>.
+     * AArch64 procedure call standard</a> and
+     * <a href=https://developer.apple.com/documentation/xcode/writing-arm64-code-for-apple-platforms>Apple
+     * ARM64 ABI documentation</a>.
      */
-    private int linuxNativeStackParameterAssignment(ValueKindFactory<?> valueKindFactory, AllocatableValue[] locations, int index, JavaKind kind, int currentStackOffset, boolean isOutgoing) {
-        ValueKind<?> valueKind = valueKindFactory.getValueKind(isOutgoing ? kind.getStackKind() : kind);
-        int alignment = Math.max(kind.getByteCount(), target.wordSize);
-        locations[index] = StackSlot.get(valueKind, currentStackOffset, !isOutgoing);
-        return currentStackOffset + alignment;
-    }
+    private int nativeStackParameterAssignment(ValueKindFactory<?> valueKindFactory, AllocatableValue[] locations, int index, JavaKind kind, int currentStackOffset, boolean isOutgoing) {
+        boolean packed = argumentLayout.packedNativeStackSlots;
+        JavaKind slotKind = isOutgoing && !packed ? kind.getStackKind() : kind;
 
-    /**
-     * The Darwin calling convention expects stack arguments to be aligned to the argument kind.
-     *
-     * For more details, see <a
-     * href=https://developer.apple.com/documentation/xcode/writing-arm64-code-for-apple-platforms>https://developer.apple.com/documentation/xcode/writing-arm64-code-for-apple-platforms</a>.
-     */
-    private static int darwinNativeStackParameterAssignment(ValueKindFactory<?> valueKindFactory, AllocatableValue[] locations, int index, JavaKind kind, int currentStackOffset, boolean isOutgoing) {
-        int paramByteSize = kind.getByteCount();
-        int alignedStackOffset = NumUtil.roundUp(currentStackOffset, paramByteSize);
-        locations[index] = StackSlot.get(valueKindFactory.getValueKind(kind), alignedStackOffset, !isOutgoing);
-        return alignedStackOffset + paramByteSize;
+        int argumentSize = ArgumentLayout.getArgumentSize(kind.getBasicType());
+        int offset = argumentLayout.alignArgumentStackOffset(true, argumentSize, currentStackOffset);
+        locations[index] = StackSlot.get(valueKindFactory.getValueKind(slotKind), offset, !isOutgoing);
+        return offset + argumentLayout.getArgumentStackSlotSize(true, argumentSize);
     }
 
     @Override
@@ -326,7 +323,7 @@ public class SubstrateAArch64RegisterConfig implements SubstrateRegisterConfig {
          * deoptimized frame (eager deoptimization), or the original return address (lazy
          * deoptimization). Exception: calls to native methods.
          */
-        int currentStackOffset = (type.nativeABI() ? nativeParamsStackOffset : target.wordSize);
+        int currentStackOffset = argumentLayout.getInitialArgumentStackOffset(type.nativeABI());
         boolean isDarwinPlatform = Platform.includedIn(Platform.DARWIN.class);
 
         if (!type.customABI()) {
@@ -350,14 +347,18 @@ public class SubstrateAArch64RegisterConfig implements SubstrateRegisterConfig {
                         case Int:
                         case Long:
                         case Object:
-                            if (currentGeneral < generalParameterRegs.size()) {
-                                register = generalParameterRegs.get(currentGeneral++);
+                            int gpRegisterIndex = argumentLayout.getArgumentRegisterIndex(type.nativeABI(), false, i, currentGeneral, currentFP);
+                            if (gpRegisterIndex != NO_REGISTER) {
+                                register = generalParameterRegs.get(gpRegisterIndex);
+                                currentGeneral++;
                             }
                             break;
                         case Float:
                         case Double:
-                            if (currentFP < fpParameterRegs.size()) {
-                                register = fpParameterRegs.get(currentFP++);
+                            int fpRegisterIndex = argumentLayout.getArgumentRegisterIndex(type.nativeABI(), true, i, currentGeneral, currentFP);
+                            if (fpRegisterIndex != NO_REGISTER) {
+                                register = fpParameterRegs.get(fpRegisterIndex);
+                                currentFP++;
                             }
                             break;
                         default:
@@ -381,11 +382,7 @@ public class SubstrateAArch64RegisterConfig implements SubstrateRegisterConfig {
                     locations[i] = register.asValue(valueKindFactory.getValueKind(useJavaKind ? kind : kind.getStackKind()));
                 } else {
                     if (type.nativeABI()) {
-                        if (isDarwinPlatform) {
-                            currentStackOffset = darwinNativeStackParameterAssignment(valueKindFactory, locations, i, kind, currentStackOffset, type.outgoing);
-                        } else {
-                            currentStackOffset = linuxNativeStackParameterAssignment(valueKindFactory, locations, i, kind, currentStackOffset, type.outgoing);
-                        }
+                        currentStackOffset = nativeStackParameterAssignment(valueKindFactory, locations, i, kind, currentStackOffset, type.outgoing);
                     } else {
                         currentStackOffset = javaStackParameterAssignment(valueKindFactory, locations, i, kind, currentStackOffset, type.outgoing);
                     }
@@ -462,5 +459,35 @@ public class SubstrateAArch64RegisterConfig implements SubstrateRegisterConfig {
 
     public List<Register> getFloatingPointParameterRegs() {
         return fpParameterRegs;
+    }
+
+    public ArgumentLayout getArgumentLayout() {
+        return argumentLayout;
+    }
+
+    private static final class AArch64ArgumentLayout extends ArgumentLayout {
+        private final boolean packedNativeStackSlots;
+
+        private AArch64ArgumentLayout(int gpArgumentRegisterCount, int fpArgumentRegisterCount, boolean packedNativeStackSlots) {
+            super(gpArgumentRegisterCount, fpArgumentRegisterCount);
+            this.packedNativeStackSlots = packedNativeStackSlots;
+        }
+
+        @Override
+        @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+        public int alignArgumentStackOffset(boolean nativeABI, int argumentSize, int currentOffset) {
+            return usesPackedNativeStackSlots(nativeABI) ? NumUtil.roundUp(currentOffset, argumentSize) : currentOffset;
+        }
+
+        @Override
+        @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+        public int getArgumentStackSlotSize(boolean nativeABI, int argumentSize) {
+            return usesPackedNativeStackSlots(nativeABI) ? argumentSize : super.getArgumentStackSlotSize(nativeABI, argumentSize);
+        }
+
+        @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+        private boolean usesPackedNativeStackSlots(boolean nativeABI) {
+            return nativeABI && packedNativeStackSlots;
+        }
     }
 }

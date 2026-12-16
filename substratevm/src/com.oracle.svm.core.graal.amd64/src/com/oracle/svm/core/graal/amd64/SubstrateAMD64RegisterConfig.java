@@ -24,6 +24,8 @@
  */
 package com.oracle.svm.core.graal.amd64;
 
+import static com.oracle.svm.core.graal.meta.ArgumentLayout.NO_REGISTER;
+import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 import static com.oracle.svm.shared.util.VMError.unsupportedFeature;
 import static jdk.vm.ci.amd64.AMD64.k0;
 import static jdk.vm.ci.amd64.AMD64.k1;
@@ -76,6 +78,7 @@ import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.impl.InternalPlatform;
 
 import com.oracle.svm.core.ReservedRegisters;
+import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
 import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.core.graal.RuntimeCompilation;
@@ -83,7 +86,9 @@ import com.oracle.svm.jvmci.shared.code.AssignedLocation;
 import com.oracle.svm.core.graal.code.SubstrateCallingConvention;
 import com.oracle.svm.jvmci.shared.code.SubstrateCallingConventionKind;
 import com.oracle.svm.jvmci.shared.code.SubstrateCallingConventionType;
+import com.oracle.svm.core.graal.meta.ArgumentLayout;
 import com.oracle.svm.core.graal.meta.SubstrateRegisterConfig;
+import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.core.common.LIRKind;
@@ -109,7 +114,6 @@ public class SubstrateAMD64RegisterConfig implements SubstrateRegisterConfig {
 
     private final ConfigKind configKind;
     private final TargetDescription target;
-    private final int nativeParamsStackOffset;
     private final List<Register> javaGeneralParameterRegs;
     private final List<Register> nativeGeneralParameterRegs;
     private final List<Register> xmmParameterRegs;
@@ -120,6 +124,8 @@ public class SubstrateAMD64RegisterConfig implements SubstrateRegisterConfig {
     private final boolean useBasePointer;
 
     private static final List<Register> MASK_REGISTERS = List.of(k1, k2, k3, k4, k5, k6, k7);
+
+    private final ArgumentLayout argumentLayout;
 
     @SuppressWarnings("this-escape")
     public SubstrateAMD64RegisterConfig(ConfigKind config, MetaAccessProvider metaAccess, TargetDescription target, boolean useBasePointer) {
@@ -159,10 +165,6 @@ public class SubstrateAMD64RegisterConfig implements SubstrateRegisterConfig {
             javaGeneralParameterRegs = List.of(rdx, r8, r9, rdi, rsi, rcx);
             xmmParameterRegs = List.of(xmm0, xmm1, xmm2, xmm3);
 
-            // Windows reserves space on the stack for first 4 native parameters
-            // even though they are passed in registers.
-            nativeParamsStackOffset = 4 * target.wordSize;
-
             regs.remove(ReservedRegisters.singleton().getFrameRegister());
             if (useBasePointer) {
                 regs.remove(rbp);
@@ -177,8 +179,6 @@ public class SubstrateAMD64RegisterConfig implements SubstrateRegisterConfig {
             nativeGeneralParameterRegs = javaGeneralParameterRegs;
             xmmParameterRegs = List.of(xmm0, xmm1, xmm2, xmm3, xmm4, xmm5, xmm6, xmm7);
 
-            nativeParamsStackOffset = 0;
-
             regs.remove(ReservedRegisters.singleton().getFrameRegister());
             if (useBasePointer) {
                 regs.remove(rbp);
@@ -188,6 +188,9 @@ public class SubstrateAMD64RegisterConfig implements SubstrateRegisterConfig {
             regs.remove(ReservedRegisters.singleton().getCodeBaseRegister());
             allocatableRegs = List.copyOf(regs);
         }
+
+        argumentLayout = new AMD64ArgumentLayout(javaGeneralParameterRegs.size(), nativeGeneralParameterRegs.size(), xmmParameterRegs.size(),
+                        Platform.includedIn(InternalPlatform.WINDOWS_BASE.class));
 
         switch (config) {
             case NORMAL:
@@ -293,7 +296,7 @@ public class SubstrateAMD64RegisterConfig implements SubstrateRegisterConfig {
          * deoptimized frame (eager deoptimization), or the original return address (lazy
          * deoptimization). Exception: calls to native methods.
          */
-        int currentStackOffset = type.nativeABI() ? nativeParamsStackOffset : target.wordSize;
+        int currentStackOffset = argumentLayout.getInitialArgumentStackOffset(type.nativeABI());
 
         AllocatableValue[] locations = new AllocatableValue[parameterTypes.length];
         JavaKind[] kinds = new JavaKind[locations.length];
@@ -330,12 +333,6 @@ public class SubstrateAMD64RegisterConfig implements SubstrateRegisterConfig {
                 JavaKind kind = ObjectLayoutCompilerSupport.getCallSignatureKind(isEntryPoint, parameterTypes[i], metaAccess, target);
                 kinds[i] = kind;
 
-                if (type.nativeABI() && Platform.includedIn(InternalPlatform.WINDOWS_BASE.class)) {
-                    // Strictly positional: float parameters consume a general register and vice
-                    // versa
-                    currentGeneral = i;
-                    currentXMM = i;
-                }
                 Register register = null;
                 if (type.kind == SubstrateCallingConventionKind.ForwardReturnValue) {
                     VMError.guarantee(i == 0, "Method with calling convention ForwardReturnValue cannot have more than one parameter");
@@ -350,14 +347,18 @@ public class SubstrateAMD64RegisterConfig implements SubstrateRegisterConfig {
                         case Long:
                         case Object:
                             List<Register> registers = type.nativeABI() ? nativeGeneralParameterRegs : javaGeneralParameterRegs;
-                            if (currentGeneral < registers.size()) {
-                                register = registers.get(currentGeneral++);
+                            int gpRegisterIndex = argumentLayout.getArgumentRegisterIndex(type.nativeABI(), false, i, currentGeneral, currentXMM);
+                            if (gpRegisterIndex != NO_REGISTER) {
+                                register = registers.get(gpRegisterIndex);
+                                currentGeneral++;
                             }
                             break;
                         case Float:
                         case Double:
-                            if (currentXMM < xmmParameterRegs.size()) {
-                                register = xmmParameterRegs.get(currentXMM++);
+                            int fpRegisterIndex = argumentLayout.getArgumentRegisterIndex(type.nativeABI(), true, i, currentGeneral, currentXMM);
+                            if (fpRegisterIndex != NO_REGISTER) {
+                                register = xmmParameterRegs.get(fpRegisterIndex);
+                                currentXMM++;
                             }
                             break;
                         default:
@@ -380,7 +381,7 @@ public class SubstrateAMD64RegisterConfig implements SubstrateRegisterConfig {
                     locations[i] = register.asValue(paramValueKind);
                 } else {
                     locations[i] = StackSlot.get(paramValueKind, currentStackOffset, !type.outgoing);
-                    currentStackOffset += Math.max(paramValueKind.getPlatformKind().getSizeInBytes(), target.wordSize);
+                    currentStackOffset += argumentLayout.getArgumentStackSlotSize(type.nativeABI(), paramValueKind.getPlatformKind().getSizeInBytes());
                 }
             }
         } else {
@@ -486,5 +487,45 @@ public class SubstrateAMD64RegisterConfig implements SubstrateRegisterConfig {
 
     public List<Register> getFloatingPointParameterRegs() {
         return xmmParameterRegs;
+    }
+
+    public ArgumentLayout getArgumentLayout() {
+        return argumentLayout;
+    }
+
+    private static final class AMD64ArgumentLayout extends ArgumentLayout {
+        private final int nativeGpArgumentRegisterCount;
+        private final boolean windows;
+
+        private AMD64ArgumentLayout(int javaGpArgumentRegisterCount, int nativeGpArgumentRegisterCount, int fpArgumentRegisterCount, boolean windows) {
+            super(javaGpArgumentRegisterCount, fpArgumentRegisterCount);
+            this.nativeGpArgumentRegisterCount = nativeGpArgumentRegisterCount;
+            this.windows = windows;
+        }
+
+        @Override
+        @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+        public int getInitialArgumentStackOffset(boolean nativeABI) {
+            if (nativeABI && windows) {
+                return nativeGpArgumentRegisterCount * SubstrateTarget.getWordSize();
+            }
+            return super.getInitialArgumentStackOffset(nativeABI);
+        }
+
+        @Override
+        @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+        public int getArgumentRegisterIndex(boolean nativeABI, boolean floatingPoint, int argumentIndex, int gpIndex, int fpIndex) {
+            if (nativeABI && windows) {
+                // GP and FP registers share the same four argument positions.
+                return argumentIndex < nativeGpArgumentRegisterCount ? argumentIndex : NO_REGISTER;
+            }
+            return super.getArgumentRegisterIndex(nativeABI, floatingPoint, argumentIndex, gpIndex, fpIndex);
+        }
+
+        @Override
+        @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+        protected int getNativeGpArgumentRegisterCount() {
+            return nativeGpArgumentRegisterCount;
+        }
     }
 }
