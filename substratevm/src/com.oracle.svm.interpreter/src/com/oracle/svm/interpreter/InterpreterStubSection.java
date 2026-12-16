@@ -26,6 +26,8 @@
 package com.oracle.svm.interpreter;
 
 import static com.oracle.svm.core.graal.code.InterpreterAccessStubData.NO_STACK_OFFSET;
+import static com.oracle.svm.core.graal.meta.ArgumentLayout.NO_REGISTER;
+import static com.oracle.svm.core.graal.meta.ArgumentLayout.getArgumentSize;
 import static com.oracle.svm.espresso.classfile.Constants.JVM_ArrayType_Boolean;
 import static com.oracle.svm.espresso.classfile.Constants.JVM_ArrayType_Byte;
 import static com.oracle.svm.espresso.classfile.Constants.JVM_ArrayType_Char;
@@ -385,20 +387,6 @@ public abstract class InterpreterStubSection {
         int stackOffset = PreparedSignature.getStackOffset(argumentType);
         long raw = isFloatingPointArgument(basicType) ? accessHelper.getFpArgumentAt(register, stackOffset, enterData) : readIncomingGpArgument(accessHelper, register, stackOffset, enterData);
         return decodeIncomingArgument(raw, basicType, basicType, ObjectArgumentKind.NONE);
-    }
-
-    @AlwaysInline("Performance")
-    private static Object readIncomingArgument(InterpreterAccessStubData accessHelper, Pointer enterData, int argumentType, JavaKind targetKind, ObjectArgumentKind objectKind) {
-        JavaKind sourceKind = PreparedSignature.getKind(argumentType);
-        long raw;
-        if (sourceKind.isNumericFloat()) {
-            int register = PreparedSignature.getRegister(argumentType);
-            int stackOffset = PreparedSignature.getStackOffset(argumentType);
-            raw = accessHelper.getFpArgumentAt(register, stackOffset, enterData);
-        } else {
-            raw = readIncomingGpArgument(accessHelper, PreparedSignature.getRegister(argumentType), PreparedSignature.getStackOffset(argumentType), enterData);
-        }
-        return decodeIncomingArgument(raw, sourceKind.getBasicType(), targetKind.getBasicType(), objectKind);
     }
 
     @AlwaysInline("Performance")
@@ -776,39 +764,47 @@ public abstract class InterpreterStubSection {
     private static long enterHelper(InterpreterResolvedJavaMethod interpreterMethod, Pointer enterData) {
         InterpreterAccessStubData accessHelper = ImageSingletons.lookup(InterpreterAccessStubData.class);
 
-        PreparedSignature compiledSignature = interpreterMethod.getPreparedSignature();
-        VMError.guarantee(compiledSignature != null);
-        int[] argumentTypes = compiledSignature.getArgumentTypes();
+        int argumentCount = interpreterMethod.getArgumentCount();
+        int gpIndex = 0;
+        int fpIndex = 0;
+        ArgumentLayout argumentLayout = getArgumentLayout();
+        int stackOffset = argumentLayout.getInitialArgumentStackOffset(false);
 
         ThreadLocalHandles<ThreadLocalInterpreterHandle> handles = tlsHandles();
         VMError.guarantee(handles.getHandleCount() == 0);
         int handleFrameId = handles.pushFrameUninterruptible(InterpreterAccessStubData.MAX_ARGUMENT_HANDLES - 1);
 
         int handleCount = 0;
-        for (int i = 0; i < argumentTypes.length; i++) {
-            int cArgType = argumentTypes[i];
-            JavaKind argKind = PreparedSignature.getKind(cArgType);
-            if (argKind == JavaKind.Object) {
-                int register = PreparedSignature.getRegister(cArgType);
-                int stackOffset = PreparedSignature.getStackOffset(cArgType);
+        for (int i = 0; i < argumentCount; i++) {
+            int argKind = interpreterMethod.getArgumentBasicType(i);
+            boolean floatingPoint = isFloatingPointArgument(argKind);
+            int register = argumentLayout.getArgumentRegisterIndex(false, floatingPoint, i, gpIndex, fpIndex);
+            int argumentStackOffset = getArgumentStackOffset(argumentLayout, false, argKind, register, stackOffset);
+            stackOffset = advanceStackOffset(argumentLayout, false, argKind, argumentStackOffset, stackOffset);
+            if (argKind == JVM_ArrayType_Object) {
                 /*
                  * The GC is not aware of references in enterData, therefore they are replaced with
                  * object handles before allowing safepoints again.
                  */
-                long rawAddr = readIncomingGpArgument(accessHelper, register, stackOffset, enterData);
+                long rawAddr = accessHelper.getGpArgumentAt(register, argumentStackOffset, enterData);
                 Object obj = ((Pointer) Word.pointer(rawAddr)).toObject();
                 if (obj == null) {
-                    accessHelper.setGpArgumentAtIncoming(register, stackOffset, enterData, 0L);
+                    accessHelper.setGpArgumentAtIncoming(register, argumentStackOffset, enterData, 0L);
                 } else {
                     ThreadLocalInterpreterHandle threadLocalInterpreterHandle = handles.tryCreateNonNullUninterruptible(obj);
                     VMError.guarantee(threadLocalInterpreterHandle.isNonNull());
-                    accessHelper.setGpArgumentAtIncoming(register, stackOffset, enterData, threadLocalInterpreterHandle.rawValue());
+                    accessHelper.setGpArgumentAtIncoming(register, argumentStackOffset, enterData, threadLocalInterpreterHandle.rawValue());
                     handleCount++;
                 }
             }
+            if (floatingPoint) {
+                fpIndex++;
+            } else {
+                gpIndex++;
+            }
         }
 
-        Object retVal = enterInterpreterStub0(interpreterMethod, compiledSignature, enterData, handleCount, handleFrameId);
+        Object retVal = enterInterpreterStub0(interpreterMethod, enterData, handleCount, handleFrameId);
 
         /*
          * enterData is a pointer into this stub's stack frame. The interpreter can block and cause
@@ -819,23 +815,37 @@ public abstract class InterpreterStubSection {
     }
 
     @Uninterruptible(reason = "Switch to interruptible code.", mayBeInlined = true, calleeMustBe = false)
-    private static Object enterInterpreterStub0(InterpreterResolvedJavaMethod interpreterMethod, PreparedSignature compiledSignature, Pointer enterData, int handleCount, int handleFrameId) {
+    private static Object enterInterpreterStub0(InterpreterResolvedJavaMethod interpreterMethod, Pointer enterData, int handleCount, int handleFrameId) {
         TestingBackdoor.stressEnterStub();
-        return enterInterpreterStubCore(interpreterMethod, compiledSignature, enterData, handleCount, handleFrameId);
+        return enterInterpreterStubCore(interpreterMethod, enterData, handleCount, handleFrameId);
     }
 
-    private static Object enterInterpreterStubCore(InterpreterResolvedJavaMethod interpreterMethod, PreparedSignature compiledSignature, Pointer enterData, int handleCount, int handleFrameId) {
+    private static Object enterInterpreterStubCore(InterpreterResolvedJavaMethod interpreterMethod, Pointer enterData, int handleCount, int handleFrameId) {
         InterpreterAccessStubData accessHelper = ImageSingletons.lookup(InterpreterAccessStubData.class);
         ThreadLocalHandles<ThreadLocalInterpreterHandle> handles = tlsHandles();
-        int[] argumentTypes = compiledSignature.getArgumentTypes();
-        int count = argumentTypes.length;
+        int count = interpreterMethod.getArgumentCount();
+        int gpIndex = 0;
+        int fpIndex = 0;
+        ArgumentLayout argumentLayout = getArgumentLayout();
+        int stackOffset = argumentLayout.getInitialArgumentStackOffset(false);
 
-        Object[] args = new Object[count + (interpreterMethod.hasReceiver() ? 1 : 0)];
+        Object[] args = new Object[count];
 
         for (int i = 0; i < count; i++) {
-            int cArgType = argumentTypes[i];
-            JavaKind argKind = PreparedSignature.getKind(cArgType);
-            args[i] = readIncomingArgument(accessHelper, enterData, cArgType, argKind, ObjectArgumentKind.INTERPRETER_HANDLE);
+            int argKind = interpreterMethod.getArgumentBasicType(i);
+            boolean floatingPoint = isFloatingPointArgument(argKind);
+            int register = argumentLayout.getArgumentRegisterIndex(false, floatingPoint, i, gpIndex, fpIndex);
+            int argumentStackOffset = getArgumentStackOffset(argumentLayout, false, argKind, register, stackOffset);
+            stackOffset = advanceStackOffset(argumentLayout, false, argKind, argumentStackOffset, stackOffset);
+            long raw;
+            if (floatingPoint) {
+                raw = accessHelper.getFpArgumentAt(register, argumentStackOffset, enterData);
+                fpIndex++;
+            } else {
+                raw = readIncomingGpArgument(accessHelper, register, argumentStackOffset, enterData);
+                gpIndex++;
+            }
+            args[i] = decodeIncomingArgument(raw, argKind, argKind, ObjectArgumentKind.INTERPRETER_HANDLE);
         }
 
         VMError.guarantee(handles.getHandleCount() == handleCount);
@@ -909,13 +919,27 @@ public abstract class InterpreterStubSection {
     }
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    static ArgumentLayout getArgumentLayout() {
+    private static ArgumentLayout getArgumentLayout() {
         return ImageSingletons.lookup(InterpreterStubSection.class).argumentLayout;
     }
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     private static boolean isFloatingPointArgument(int basicType) {
         return basicType == JVM_ArrayType_Float || basicType == JVM_ArrayType_Double;
+    }
+
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    private static int getArgumentStackOffset(ArgumentLayout argumentLayout, boolean nativeABI, int basicType, int register, int stackOffset) {
+        return register == NO_REGISTER
+                        ? argumentLayout.alignArgumentStackOffset(nativeABI, getArgumentSize(basicType), stackOffset)
+                        : NO_STACK_OFFSET;
+    }
+
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    private static int advanceStackOffset(ArgumentLayout argumentLayout, boolean nativeABI, int basicType, int argumentStackOffset, int stackOffset) {
+        return argumentStackOffset == NO_STACK_OFFSET
+                        ? stackOffset
+                        : argumentStackOffset + argumentLayout.getArgumentStackSlotSize(nativeABI, getArgumentSize(basicType));
     }
 
     @AlwaysInline("Performance")
