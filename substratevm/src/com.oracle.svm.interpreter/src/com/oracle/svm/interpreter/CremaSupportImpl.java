@@ -56,9 +56,6 @@ import static com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaMethod.
 
 import java.io.Serializable;
 import java.lang.invoke.MethodType;
-import java.lang.ref.Reference;
-import java.lang.ref.ReferenceQueue;
-import java.lang.ref.WeakReference;
 import java.lang.reflect.Executable;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
@@ -68,7 +65,6 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
-import java.util.concurrent.ConcurrentHashMap;
 
 import org.graalvm.collections.EconomicMap;
 import org.graalvm.collections.Equivalence;
@@ -156,6 +152,7 @@ import com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaType;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedObjectType;
 import com.oracle.svm.interpreter.metadata.InterpreterUnresolvedSignature;
 import com.oracle.svm.interpreter.metadata.RuntimeLoadedClassHierarchy;
+import com.oracle.svm.interpreter.metadata.WeakArrayCache;
 import com.oracle.svm.shared.BuildPhaseProvider.ReadyForCompilation;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.DisallowLayered;
@@ -175,7 +172,8 @@ public class CremaSupportImpl implements CremaSupport {
     private static final int[] EMPTY_INT_ARRAY = new int[0];
     private final MethodHandleIntrinsics<InterpreterResolvedJavaType, InterpreterResolvedJavaMethod, InterpreterResolvedJavaField> methodHandleIntrinsics = new MethodHandleIntrinsics<>();
     private final CremaLoadingConstraints loadingConstraints = new CremaLoadingConstraints();
-    private final CanonicalMetaspaceLongArrayCache canonicalMetaspaceInterfaceHashTableCache = new CanonicalMetaspaceLongArrayCache();
+    private final WeakArrayCache<long[]> canonicalMetaspaceInterfaceHashTableCache = WeakArrayCache.forLongArrays(
+                    heapArray -> Metaspace.singleton().copyToMetaspace(heapArray));
     private final CremaSubstitutions cremaSubstitutions = new CremaSubstitutions();
 
     @UnknownPrimitiveField(availability = ReadyForCompilation.class) //
@@ -2027,78 +2025,6 @@ public class CremaSupportImpl implements CremaSupport {
         if (!Modifier.isPublic(classModifiers) && !pkgName.equals(resolvedSuper.getSymbolicRuntimePackage())) {
             throw new IncompatibleClassChangeError("Class " + externalName + " cannot inherit from sealed type " + sealedSuper.getName() +
                             " because it is not accessible from the sealed type");
-        }
-    }
-
-    /**
-     * This cache allows sharing {@code long[]} stored in the metaspace across multiple users. This
-     * is used for example for interface hash tables which can be quite large and are sometimes
-     * similar (e.g., classes that have the same marker interfaces such as arrays).
-     * <p>
-     * The cache entries are only weakly held so the cache does not become an additional root once
-     * runtime-loaded hubs become unloadable.
-     */
-    private static final class CanonicalMetaspaceLongArrayCache {
-        private final ConcurrentHashMap<Entry, Entry> canonicalMap = new ConcurrentHashMap<>();
-        private final ReferenceQueue<long[]> queue = new ReferenceQueue<>();
-
-        private long[] getOrCreate(long[] heapArray) {
-            // No hash table is created when interface hashing is disabled.
-            if (heapArray == null) {
-                return null;
-            }
-            drainQueue();
-
-            Entry probe = new Entry(heapArray, null);
-            Entry canonical = canonicalMap.get(probe);
-            if (canonical != null) {
-                long[] metaspaceArray = canonical.get();
-                if (metaspaceArray != null) {
-                    return metaspaceArray;
-                }
-                canonicalMap.remove(canonical, canonical);
-            }
-
-            long[] metaspaceArray = Metaspace.singleton().copyToMetaspace(heapArray);
-            Entry entry = new Entry(metaspaceArray, queue);
-            while (true) {
-                Entry concurrent = canonicalMap.putIfAbsent(entry, entry);
-                if (concurrent == null) {
-                    return metaspaceArray;
-                }
-
-                long[] concurrentArray = concurrent.get();
-                if (concurrentArray != null) {
-                    return concurrentArray;
-                }
-                canonicalMap.remove(concurrent, concurrent);
-            }
-        }
-
-        private void drainQueue() {
-            Reference<?> reference;
-            while ((reference = queue.poll()) != null) {
-                canonicalMap.remove(reference, reference);
-            }
-        }
-
-        private static final class Entry extends WeakReference<long[]> {
-            private final int hash;
-
-            private Entry(long[] referent, ReferenceQueue<long[]> queue) {
-                super(referent, queue);
-                hash = Arrays.hashCode(referent);
-            }
-
-            @Override
-            public boolean equals(Object obj) {
-                return obj instanceof Entry other && hash == other.hash && Arrays.equals(get(), other.get());
-            }
-
-            @Override
-            public int hashCode() {
-                return hash;
-            }
         }
     }
 
