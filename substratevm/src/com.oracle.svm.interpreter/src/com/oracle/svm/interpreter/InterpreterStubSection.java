@@ -57,8 +57,7 @@ import com.oracle.svm.core.graal.code.InterpreterAccessStubData;
 import com.oracle.svm.core.graal.code.PreparedSignature;
 import com.oracle.svm.core.graal.code.PreparedSignature.ArgumentAdaptation;
 import com.oracle.svm.core.graal.code.SubstrateBackendWithAssembler;
-import com.oracle.svm.core.graal.code.SubstrateRegisterConfigFactory;
-import com.oracle.svm.core.graal.meta.SubstrateRegisterConfig;
+import com.oracle.svm.core.graal.meta.ArgumentLayout;
 import com.oracle.svm.core.graal.nodes.VaListInitializationNode;
 import com.oracle.svm.core.graal.nodes.VaListNextArgNode;
 import com.oracle.svm.guest.staging.core.heap.GCCause;
@@ -171,10 +170,13 @@ public abstract class InterpreterStubSection {
     @Platforms(Platform.HOSTED_ONLY.class) //
     private int vTableStubBaseOffset = -1;
 
-    protected InterpreterStubSection() {
+    private final ArgumentLayout argumentLayout;
+
+    protected InterpreterStubSection(RegisterConfig registerConfig, ArgumentLayout argumentLayout) {
         this.target = SubstrateTarget.singleton();
-        this.registerConfig = SubstrateRegisterConfigFactory.singleton().newRegisterFactory(SubstrateRegisterConfig.ConfigKind.NATIVE_TO_JAVA, null, this.target, true);
+        this.registerConfig = registerConfig;
         this.valueKindFactory = javaKind -> LIRKind.fromJavaKind(this.target.arch, javaKind);
+        this.argumentLayout = argumentLayout;
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
@@ -882,6 +884,11 @@ public abstract class InterpreterStubSection {
     private static int getStackSize(PreparedSignature compiledSignature) {
         InterpreterStubSection stubSection = ImageSingletons.lookup(InterpreterStubSection.class);
         return NumUtil.roundUp(compiledSignature.getStackSize(), stubSection.target.stackAlignment);
+    }
+
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    static ArgumentLayout getArgumentLayout() {
+        return ImageSingletons.lookup(InterpreterStubSection.class).argumentLayout;
     }
 
     @AlwaysInline("Performance")

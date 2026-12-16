@@ -37,6 +37,7 @@ import org.graalvm.nativeimage.Platforms;
 import com.oracle.objectfile.ObjectFile;
 import com.oracle.svm.core.graal.aarch64.SubstrateAArch64Backend;
 import com.oracle.svm.core.graal.code.SubstrateBackendWithAssembler;
+import com.oracle.svm.core.graal.meta.ArgumentLayout;
 import com.oracle.svm.hosted.image.NativeImage;
 import com.oracle.svm.hosted.meta.HostedMethod;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaMethod;
@@ -51,10 +52,12 @@ import jdk.graal.compiler.asm.Assembler;
 import jdk.graal.compiler.asm.Label;
 import jdk.graal.compiler.asm.aarch64.AArch64MacroAssembler;
 import jdk.vm.ci.code.Register;
+import jdk.vm.ci.code.RegisterConfig;
 
 @SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, other = DisallowLayered.class)
 class AArch64InterpreterStubSection extends InterpreterStubSection {
-    AArch64InterpreterStubSection() {
+    AArch64InterpreterStubSection(RegisterConfig registerConfig, ArgumentLayout argumentLayout) {
+        super(registerConfig, argumentLayout);
     }
 
     @Override

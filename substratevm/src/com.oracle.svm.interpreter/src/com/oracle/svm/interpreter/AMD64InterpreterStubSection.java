@@ -37,6 +37,7 @@ import com.oracle.svm.core.SubstrateControlFlowIntegrity;
 import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.core.graal.amd64.SubstrateAMD64Backend;
 import com.oracle.svm.core.graal.code.SubstrateBackendWithAssembler;
+import com.oracle.svm.core.graal.meta.ArgumentLayout;
 import com.oracle.svm.hosted.image.NativeImage;
 import com.oracle.svm.hosted.meta.HostedMethod;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaMethod;
@@ -52,10 +53,12 @@ import jdk.graal.compiler.asm.Label;
 import jdk.graal.compiler.asm.amd64.AMD64BaseAssembler;
 import jdk.graal.compiler.asm.amd64.AMD64MacroAssembler;
 import jdk.graal.compiler.core.common.NumUtil;
+import jdk.vm.ci.code.RegisterConfig;
 
 @SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, other = DisallowLayered.class)
 class AMD64InterpreterStubSection extends InterpreterStubSection {
-    AMD64InterpreterStubSection() {
+    AMD64InterpreterStubSection(RegisterConfig registerConfig, ArgumentLayout argumentLayout) {
+        super(registerConfig, argumentLayout);
     }
 
     @Override

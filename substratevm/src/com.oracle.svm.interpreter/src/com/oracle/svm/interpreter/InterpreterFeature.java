@@ -45,13 +45,18 @@ import org.graalvm.word.WordBase;
 import com.oracle.graal.pointsto.meta.AnalysisMetaAccess;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.svm.core.ParsingReason;
+import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.core.UninterruptibleAnnotationUtils;
 import com.oracle.svm.core.UninterruptibleGuestValue;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.graal.aarch64.AArch64InterpreterStubs;
+import com.oracle.svm.core.graal.aarch64.SubstrateAArch64RegisterConfig;
 import com.oracle.svm.core.graal.amd64.AMD64InterpreterStubs;
+import com.oracle.svm.core.graal.amd64.SubstrateAMD64RegisterConfig;
 import com.oracle.svm.core.graal.code.InterpreterAccessStubData;
 import com.oracle.svm.core.graal.code.StubCallingConvention;
+import com.oracle.svm.core.graal.code.SubstrateRegisterConfigFactory;
+import com.oracle.svm.core.graal.meta.SubstrateRegisterConfig.ConfigKind;
 import com.oracle.svm.core.interpreter.InterpreterSupport;
 import com.oracle.svm.core.meta.MethodRefSupport;
 import com.oracle.svm.core.stack.ThreadStackPrinter;
@@ -93,6 +98,7 @@ import jdk.graal.compiler.nodes.spi.LoweringTool;
 import jdk.graal.compiler.phases.util.Providers;
 import jdk.vm.ci.code.BytecodeFrame;
 import jdk.vm.ci.code.DebugInfo;
+import jdk.vm.ci.code.RegisterConfig;
 import jdk.vm.ci.code.site.Call;
 import jdk.vm.ci.code.site.Infopoint;
 import jdk.vm.ci.meta.JavaKind;
@@ -230,14 +236,20 @@ public class InterpreterFeature implements InternalFeature {
     @Override
     public void duringSetup(DuringSetupAccess access) {
         if (Platform.includedIn(Platform.AARCH64.class)) {
-            ImageSingletons.add(InterpreterStubSection.class, new AArch64InterpreterStubSection());
+            var registerConfig = (SubstrateAArch64RegisterConfig) createStubRegisterConfig();
+            ImageSingletons.add(InterpreterStubSection.class, new AArch64InterpreterStubSection(registerConfig, registerConfig.getArgumentLayout()));
             ImageSingletons.add(InterpreterAccessStubData.class, new AArch64InterpreterStubs.AArch64InterpreterAccessStubData());
         } else if (Platform.includedIn(Platform.AMD64.class)) {
-            ImageSingletons.add(InterpreterStubSection.class, new AMD64InterpreterStubSection());
+            var registerConfig = (SubstrateAMD64RegisterConfig) createStubRegisterConfig();
+            ImageSingletons.add(InterpreterStubSection.class, new AMD64InterpreterStubSection(registerConfig, registerConfig.getArgumentLayout()));
             ImageSingletons.add(InterpreterAccessStubData.class, new AMD64InterpreterStubs.AMD64InterpreterAccessStubData());
         } else {
             throw VMError.unsupportedFeature("Platform not supported yet: " + ImageSingletons.lookup(Platform.class));
         }
+    }
+
+    private static RegisterConfig createStubRegisterConfig() {
+        return SubstrateRegisterConfigFactory.singleton().newRegisterFactory(ConfigKind.NATIVE_TO_JAVA, null, SubstrateTarget.singleton(), true);
     }
 
     private static int findLocalSlotByName(String localName, Local[] locals) {
