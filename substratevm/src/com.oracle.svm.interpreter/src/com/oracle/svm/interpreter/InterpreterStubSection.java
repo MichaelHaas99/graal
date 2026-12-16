@@ -1120,7 +1120,6 @@ public abstract class InterpreterStubSection {
         VMError.guarantee(seedMethod instanceof CremaResolvedJavaMethod, "Unexpected native interpreter method");
 
         CremaResolvedJavaMethod target = (CremaResolvedJavaMethod) seedMethod;
-        PreparedSignature jniSignature = target.getJNIDowncallPreparedSignature();
 
         JNINativeLinkage linkage = target.getJNINativeLinkage();
         CFunctionPointer nativeEntryPoint = (CFunctionPointer) JNIMethodSupport.nativeCallAddress(linkage);
@@ -1140,7 +1139,7 @@ public abstract class InterpreterStubSection {
                 InterpreterAccessStubData accessHelper = ImageSingletons.lookup(InterpreterAccessStubData.class);
                 Pointer leaveData = StackValue.get(accessHelper.allocateStubDataSize());
                 writeStackBufferToLeaveData(accessHelper, leaveData);
-                result = leaveInterpreterForJNIDowncall(nativeEntryPoint, args, jniSignature, accessHelper, leaveData, receiverOrClass, target.hasReceiver(), seedMethod.getReturnBasicType(), JNIMethodSupport.environment());
+                result = leaveInterpreterForJNIDowncall(nativeEntryPoint, args, seedMethod, accessHelper, leaveData, receiverOrClass, JNIMethodSupport.environment());
             } finally {
                 JNIMethodSupport.nativeCallEpilogue(handleFrame);
             }
@@ -1154,58 +1153,75 @@ public abstract class InterpreterStubSection {
     }
 
     @Uninterruptible(reason = REASON_DEOPT_INSTALLED_CODE)
-    public static Object leaveInterpreterForJNIDowncall(CFunctionPointer nativeEntryPoint, Object[] args, PreparedSignature jniSignature, InterpreterAccessStubData accessHelper,
-                    Pointer leaveDataOnEntry,
-                    Object receiverOrClass, boolean hasReceiver, int returnKind, JNIEnvironment jniEnvironment) {
+    public static Object leaveInterpreterForJNIDowncall(CFunctionPointer nativeEntryPoint, Object[] args, InterpreterResolvedJavaMethod method,
+                    InterpreterAccessStubData accessHelper, Pointer leaveDataOnEntry, Object receiverOrClass, JNIEnvironment jniEnvironment) {
         Pointer leaveData = leaveDataOnEntry;
-        int[] argumentTypes = jniSignature.getArgumentTypes();
-        accessHelper.setGpArgumentAtOutgoingNative(PreparedSignature.getRegister(argumentTypes[0]), PreparedSignature.getStackOffset(argumentTypes[0]), leaveData, jniEnvironment.rawValue());
-        accessHelper.setGpArgumentAtOutgoingNative(PreparedSignature.getRegister(argumentTypes[1]), PreparedSignature.getStackOffset(argumentTypes[1]), leaveData,
-                        JNIMethodSupport.boxObjectInLocalHandle(receiverOrClass).rawValue());
-        int argCount = argumentTypes.length;
-        int argsIndex = hasReceiver ? 1 : 0;
-        for (int i = 2; i < argCount; i++) {
-            Object arg = args[argsIndex++];
-            int cArgType = argumentTypes[i];
-            JavaKind argKind = PreparedSignature.getKind(cArgType);
-            int register = PreparedSignature.getRegister(cArgType);
-            int stackOffset = PreparedSignature.getStackOffset(cArgType);
+        int gpIndex = 0;
+        int fpIndex = 0;
+        ArgumentLayout argumentLayout = getArgumentLayout();
+        int stackOffset = argumentLayout.getInitialArgumentStackOffset(true);
+        int register = argumentLayout.getArgumentRegisterIndex(true, false, 0, gpIndex, fpIndex);
+        int argumentStackOffset = getArgumentStackOffset(argumentLayout, true, JVM_ArrayType_Object, register, stackOffset);
+        stackOffset = advanceStackOffset(argumentLayout, true, JVM_ArrayType_Object, argumentStackOffset, stackOffset);
+        accessHelper.setGpArgumentAtOutgoingNative(register, argumentStackOffset, leaveData, jniEnvironment.rawValue());
+        gpIndex++;
+        register = argumentLayout.getArgumentRegisterIndex(true, false, 1, gpIndex, fpIndex);
+        argumentStackOffset = getArgumentStackOffset(argumentLayout, true, JVM_ArrayType_Object, register, stackOffset);
+        stackOffset = advanceStackOffset(argumentLayout, true, JVM_ArrayType_Object, argumentStackOffset, stackOffset);
+        accessHelper.setGpArgumentAtOutgoingNative(register, argumentStackOffset, leaveData, JNIMethodSupport.boxObjectInLocalHandle(receiverOrClass).rawValue());
+        gpIndex++;
+        int argCount = method.getArgumentCount();
+        int argsIndex = method.hasReceiver() ? 1 : 0;
+        for (int i = 2; argsIndex < argCount; i++, argsIndex++) {
+            Object arg = args[argsIndex];
+            /* Preserve the object basic type so references are boxed into JNI handles below. */
+            int argKind = method.getArgumentBasicType(argsIndex);
+            boolean floatingPoint = isFloatingPointArgument(argKind);
+            register = argumentLayout.getArgumentRegisterIndex(true, floatingPoint, i, gpIndex, fpIndex);
+            argumentStackOffset = getArgumentStackOffset(argumentLayout, true, argKind, register, stackOffset);
+            stackOffset = advanceStackOffset(argumentLayout, true, argKind, argumentStackOffset, stackOffset);
             switch (argKind) {
-                case Boolean:
-                    accessHelper.setGpArgumentAtOutgoingNative(register, stackOffset, leaveData, (boolean) arg ? 1 : 0);
+                case JVM_ArrayType_Boolean:
+                    accessHelper.setGpArgumentAtOutgoingNative(register, argumentStackOffset, leaveData, (boolean) arg ? 1 : 0);
                     break;
-                case Byte:
-                    accessHelper.setGpArgumentAtOutgoingNative(register, stackOffset, leaveData, (byte) arg);
+                case JVM_ArrayType_Byte:
+                    accessHelper.setGpArgumentAtOutgoingNative(register, argumentStackOffset, leaveData, (byte) arg);
                     break;
-                case Short:
-                    accessHelper.setGpArgumentAtOutgoingNative(register, stackOffset, leaveData, (short) arg);
+                case JVM_ArrayType_Short:
+                    accessHelper.setGpArgumentAtOutgoingNative(register, argumentStackOffset, leaveData, (short) arg);
                     break;
-                case Char:
-                    accessHelper.setGpArgumentAtOutgoingNative(register, stackOffset, leaveData, (char) arg);
+                case JVM_ArrayType_Char:
+                    accessHelper.setGpArgumentAtOutgoingNative(register, argumentStackOffset, leaveData, (char) arg);
                     break;
-                case Int:
-                    accessHelper.setGpArgumentAtOutgoingNative(register, stackOffset, leaveData, (int) arg);
+                case JVM_ArrayType_Int:
+                    accessHelper.setGpArgumentAtOutgoingNative(register, argumentStackOffset, leaveData, (int) arg);
                     break;
-                case Long:
-                    accessHelper.setGpArgumentAtOutgoingNative(register, stackOffset, leaveData, (long) arg);
+                case JVM_ArrayType_Long:
+                    accessHelper.setGpArgumentAtOutgoingNative(register, argumentStackOffset, leaveData, (long) arg);
                     break;
-                case Object:
-                    accessHelper.setGpArgumentAtOutgoingNative(register, stackOffset, leaveData, JNIMethodSupport.boxObjectInLocalHandle(arg).rawValue());
+                case JVM_ArrayType_Object:
+                    accessHelper.setGpArgumentAtOutgoingNative(register, argumentStackOffset, leaveData, JNIMethodSupport.boxObjectInLocalHandle(arg).rawValue());
                     break;
-                case Float:
-                    accessHelper.setFpArgumentAt(register, stackOffset, leaveData, Float.floatToRawIntBits((float) arg));
+                case JVM_ArrayType_Float:
+                    accessHelper.setFpArgumentAt(register, argumentStackOffset, leaveData, Float.floatToRawIntBits((float) arg));
                     break;
-                case Double:
-                    accessHelper.setFpArgumentAt(register, stackOffset, leaveData, Double.doubleToRawLongBits((double) arg));
+                case JVM_ArrayType_Double:
+                    accessHelper.setFpArgumentAt(register, argumentStackOffset, leaveData, Double.doubleToRawLongBits((double) arg));
                     break;
 
                 default:
                     throw VMError.shouldNotReachHereAtRuntime();
             }
+            if (floatingPoint) {
+                fpIndex++;
+            } else {
+                gpIndex++;
+            }
         }
 
-        int stackSize = writeStackSizeToLeaveData(accessHelper, leaveData, jniSignature.getStackSize(), false);
+        int stackSize = writeStackSizeToLeaveData(accessHelper, leaveData, stackOffset, false);
         VMError.guarantee(nativeEntryPoint.isNonNull());
+        int returnKind = method.getReturnBasicType();
         byte returnFlags = getNativeDowncallReturnFlags(returnKind, false);
         Pointer leaveDataArgument = leaveData;
         /*
