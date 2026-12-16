@@ -28,11 +28,9 @@ import java.lang.invoke.VarHandle;
 import java.lang.reflect.Modifier;
 import java.util.Set;
 
-import com.oracle.svm.core.graal.code.PreparedSignature;
 import com.oracle.svm.core.hub.crema.CremaResolvedJavaMethod;
 import com.oracle.svm.core.hub.crema.CremaSupport;
 import com.oracle.svm.core.hub.registry.SVMSymbols;
-import com.oracle.svm.core.interpreter.InterpreterSupport;
 import com.oracle.svm.core.jni.access.JNINativeLinkage;
 import com.oracle.svm.core.reflect.CremaConstructorAccessor;
 import com.oracle.svm.core.reflect.CremaMethodAccessor;
@@ -85,11 +83,6 @@ public class CremaResolvedJavaMethodImpl extends InterpreterResolvedJavaMethod i
             return new CremaResolvedNativeJavaMethod(declaringClass, m, vtableIndex);
         }
         return new CremaResolvedJavaMethodImpl(declaringClass, m, vtableIndex);
-    }
-
-    @Override
-    public PreparedSignature getJNIDowncallPreparedSignature() {
-        throw VMError.shouldNotReachHere("Call only allowed on native subclass.");
     }
 
     @Override
@@ -242,18 +235,11 @@ public class CremaResolvedJavaMethodImpl extends InterpreterResolvedJavaMethod i
     }
 
     private static final class CremaResolvedNativeJavaMethod extends CremaResolvedJavaMethodImpl {
-        private final PreparedSignature jniDowncallPreparedSignature;
         private final JNINativeLinkage jniNativeLinkage;
 
         private CremaResolvedNativeJavaMethod(InterpreterResolvedObjectType declaringClass, ParserMethod parserMethod, int vtableIndex) {
             super(declaringClass, parserMethod, vtableIndex);
-            this.jniDowncallPreparedSignature = InterpreterSupport.singleton().prepareJNIDowncallSignature(getSignature(), !Modifier.isStatic(getFlags()), declaringClass);
             this.jniNativeLinkage = new JNINativeLinkage(getDeclaringClass().getHub(), getName(), getSignature().toMethodDescriptor());
-        }
-
-        @Override
-        public PreparedSignature getJNIDowncallPreparedSignature() {
-            return jniDowncallPreparedSignature;
         }
 
         @Override

@@ -237,11 +237,11 @@ public class InterpreterFeature implements InternalFeature {
     public void duringSetup(DuringSetupAccess access) {
         if (Platform.includedIn(Platform.AARCH64.class)) {
             var registerConfig = (SubstrateAArch64RegisterConfig) createStubRegisterConfig();
-            ImageSingletons.add(InterpreterStubSection.class, new AArch64InterpreterStubSection(registerConfig, registerConfig.getArgumentLayout()));
+            ImageSingletons.add(InterpreterStubSection.class, new AArch64InterpreterStubSection(registerConfig.getArgumentLayout()));
             ImageSingletons.add(InterpreterAccessStubData.class, new AArch64InterpreterStubs.AArch64InterpreterAccessStubData());
         } else if (Platform.includedIn(Platform.AMD64.class)) {
             var registerConfig = (SubstrateAMD64RegisterConfig) createStubRegisterConfig();
-            ImageSingletons.add(InterpreterStubSection.class, new AMD64InterpreterStubSection(registerConfig, registerConfig.getArgumentLayout()));
+            ImageSingletons.add(InterpreterStubSection.class, new AMD64InterpreterStubSection(registerConfig.getArgumentLayout()));
             ImageSingletons.add(InterpreterAccessStubData.class, new AMD64InterpreterStubs.AMD64InterpreterAccessStubData());
         } else {
             throw VMError.unsupportedFeature("Platform not supported yet: " + ImageSingletons.lookup(Platform.class));
@@ -325,28 +325,8 @@ public class InterpreterFeature implements InternalFeature {
         accessImpl.registerAsImmutable(InterpreterSupport.singleton());
     }
 
-    /**
-     * Must be called by all features that depend on InterpreterFeature in
-     * {@link #beforeCompilation(BeforeCompilationAccess)}.
-     */
-    public static void prepareSignatures() {
-        InterpreterSupport interpreterSingleton = InterpreterSupport.singleton();
-        for (InterpreterResolvedJavaMethod interpreterMethod : BuildTimeInterpreterUniverse.singleton().getMethods()) {
-            interpreterMethod.setPreparedSignature(interpreterSingleton.prepareSignature(interpreterMethod));
-        }
-    }
-
-    private static boolean verifyPreparedSignatures() {
-        for (InterpreterResolvedJavaMethod interpreterMethod : BuildTimeInterpreterUniverse.singleton().getMethods()) {
-            assert interpreterMethod.getPreparedSignature() != null;
-        }
-        return true;
-    }
-
     @Override
     public void afterCompilation(AfterCompilationAccess access) {
-        assert verifyPreparedSignatures();
-
         FeatureImpl.AfterCompilationAccessImpl accessImpl = (FeatureImpl.AfterCompilationAccessImpl) access;
 
         HostedMethod hLeaveStub = accessImpl.getUniverse().lookup(leaveStub);

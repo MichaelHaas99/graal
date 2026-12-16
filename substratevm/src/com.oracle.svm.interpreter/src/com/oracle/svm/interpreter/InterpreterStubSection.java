@@ -126,10 +126,7 @@ import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.NumUtil;
 import com.oracle.svm.shared.util.VMError;
 
-import jdk.graal.compiler.core.common.LIRKind;
 import jdk.vm.ci.code.InstalledCode;
-import jdk.vm.ci.code.RegisterConfig;
-import jdk.vm.ci.code.ValueKindFactory;
 import jdk.vm.ci.meta.JavaKind;
 
 /**
@@ -171,8 +168,6 @@ public abstract class InterpreterStubSection {
     static final int MAX_VTABLE_STUBS = 4 * 1024 - 2;
 
     protected final SubstrateTarget target;
-    protected final RegisterConfig registerConfig;
-    protected final ValueKindFactory<LIRKind> valueKindFactory;
 
     @Platforms(Platform.HOSTED_ONLY.class) //
     private ObjectFile.ProgbitsSectionImpl stubsBufferImpl;
@@ -184,10 +179,8 @@ public abstract class InterpreterStubSection {
 
     private final ArgumentLayout argumentLayout;
 
-    protected InterpreterStubSection(RegisterConfig registerConfig, ArgumentLayout argumentLayout) {
+    protected InterpreterStubSection(ArgumentLayout argumentLayout) {
         this.target = SubstrateTarget.singleton();
-        this.registerConfig = registerConfig;
-        this.valueKindFactory = javaKind -> LIRKind.fromJavaKind(this.target.arch, javaKind);
         this.argumentLayout = argumentLayout;
     }
 

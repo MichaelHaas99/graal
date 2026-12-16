@@ -44,7 +44,6 @@ import com.oracle.svm.core.code.FrameSourceInfo;
 import com.oracle.svm.core.deopt.DeoptimizedFrame;
 import com.oracle.svm.core.deopt.Deoptimizer;
 import com.oracle.svm.core.deopt.SubstrateInstalledCode;
-import com.oracle.svm.core.graal.code.PreparedSignature;
 import com.oracle.svm.core.jni.CallVariant;
 import com.oracle.svm.core.jni.headers.JNIFieldId;
 import com.oracle.svm.core.jni.headers.JNIMethodId;
@@ -62,7 +61,6 @@ import jdk.vm.ci.code.BytecodeFrame;
 import jdk.vm.ci.meta.ResolvedJavaField;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
-import jdk.vm.ci.meta.Signature;
 
 /* Enables unoptimized execution of AOT compiled methods with an interpreter. The SVM
  * constraints apply, e.g. this itself does not enable class loading. */
@@ -534,10 +532,6 @@ public abstract class InterpreterSupport {
     public abstract UnsignedWord continueInterpreterDeoptimization(DeoptimizedFrame frame, Pointer originalStackPointer, UnsignedWord gpReturnValue, UnsignedWord fpReturnValue,
                     boolean hasException, Object gpReturnValueObject);
 
-    public PreparedSignature prepareSignature(ResolvedJavaMethod method) {
-        return prepareSignature(method.getSignature(), method.hasReceiver(), method.getDeclaringClass());
-    }
-
     public abstract Class<?> toClass(ResolvedJavaType resolvedJavaType);
 
     /** Gets the executable encoded by an interpreter JNI method ID. */
@@ -573,16 +567,6 @@ public abstract class InterpreterSupport {
     /** Gets the static storage base encoded by an interpreter JNI field ID. */
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public abstract Object getJNIStaticFieldBase(JNIFieldId fieldId, boolean primitive);
-
-    public abstract PreparedSignature prepareSignature(Signature signature, boolean hasReceiver, ResolvedJavaType accessingClass);
-
-    public abstract PreparedSignature prepareJNIDowncallSignature(Signature signature, boolean hasReceiver, ResolvedJavaType accessingClass);
-
-    /**
-     * Prepares the native ABI signature for a JNI varargs call with {@code signature},
-     * {@code hasReceiver}, {@code accessingClass}, and {@code nonVirtual}.
-     */
-    public abstract PreparedSignature prepareJNIUpcallVarargsSignature(Signature signature, ResolvedJavaType accessingClass, boolean nonVirtual);
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public static void setLeaveStubPointer(CFunctionPointer leaveStubPointer, int length) {

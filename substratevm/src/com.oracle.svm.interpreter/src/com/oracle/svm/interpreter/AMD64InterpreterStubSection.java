@@ -53,12 +53,11 @@ import jdk.graal.compiler.asm.Label;
 import jdk.graal.compiler.asm.amd64.AMD64BaseAssembler;
 import jdk.graal.compiler.asm.amd64.AMD64MacroAssembler;
 import jdk.graal.compiler.core.common.NumUtil;
-import jdk.vm.ci.code.RegisterConfig;
 
 @SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, other = DisallowLayered.class)
 class AMD64InterpreterStubSection extends InterpreterStubSection {
-    AMD64InterpreterStubSection(RegisterConfig registerConfig, ArgumentLayout argumentLayout) {
-        super(registerConfig, argumentLayout);
+    AMD64InterpreterStubSection(ArgumentLayout argumentLayout) {
+        super(argumentLayout);
     }
 
     @Override

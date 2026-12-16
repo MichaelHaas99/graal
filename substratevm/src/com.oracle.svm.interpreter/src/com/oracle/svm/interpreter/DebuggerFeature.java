@@ -516,7 +516,6 @@ public class DebuggerFeature implements InternalFeature {
                         systemClass.getWrapped(), "arraycopy", Object.class, int.class, Object.class, int.class, int.class);
         SubstrateCompilationDirectives.singleton().registerForcedCompilation(arraycopy);
 
-        InterpreterFeature.prepareSignatures();
     }
 
     @Override

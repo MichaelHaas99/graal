@@ -52,12 +52,11 @@ import jdk.graal.compiler.asm.Assembler;
 import jdk.graal.compiler.asm.Label;
 import jdk.graal.compiler.asm.aarch64.AArch64MacroAssembler;
 import jdk.vm.ci.code.Register;
-import jdk.vm.ci.code.RegisterConfig;
 
 @SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, other = DisallowLayered.class)
 class AArch64InterpreterStubSection extends InterpreterStubSection {
-    AArch64InterpreterStubSection(RegisterConfig registerConfig, ArgumentLayout argumentLayout) {
-        super(registerConfig, argumentLayout);
+    AArch64InterpreterStubSection(ArgumentLayout argumentLayout) {
+        super(argumentLayout);
     }
 
     @Override

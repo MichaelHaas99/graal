@@ -33,23 +33,17 @@ import com.oracle.graal.pointsto.meta.AnalysisMetaAccess;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.svm.core.InvalidMethodPointerHandler;
 import com.oracle.svm.core.MethodRefHolder;
-import com.oracle.svm.core.graal.code.PreparedSignature;
 import com.oracle.svm.core.graal.code.StubCallingConvention;
 import com.oracle.svm.core.meta.MethodRefUtils;
 import com.oracle.svm.espresso.shared.meta.ErrorType;
 import com.oracle.svm.guest.staging.jdk.InternalVMMethod;
 import com.oracle.svm.hosted.FeatureImpl;
-import com.oracle.svm.interpreter.metadata.InterpreterResolvedPrimitiveType;
-import com.oracle.svm.interpreter.metadata.InterpreterUnresolvedSignature;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.DisallowLayered;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.VMError;
-
-import jdk.vm.ci.meta.JavaKind;
-import jdk.vm.ci.meta.JavaType;
 
 /**
  * Registry for compiled entry points that are known to the interpreter.
@@ -73,11 +67,9 @@ import jdk.vm.ci.meta.JavaType;
 public class InterpreterKnownCompiledEntryPoints {
     private final MethodRefHolder methodNotCompiledFtnPtr;
 
-    private final PreparedSignature stubSignature;
     private final MethodRefHolder throwIllegalAccessError;
     private final MethodRefHolder throwIncompatibleClassChangeError;
     private final MethodRefHolder throwAbstractMethodError;
-    private final PreparedSignature booleanStubSignature;
     private final MethodRefHolder returnsTrue;
     private final MethodRefHolder returnsFalse;
 
@@ -104,14 +96,6 @@ public class InterpreterKnownCompiledEntryPoints {
         access.registerAsRoot(trueStub, false, "Needed for interpreting some folded AOT methods.");
         access.registerAsRoot(falseStub, false, "Needed for interpreting some folded AOT methods.");
 
-        this.stubSignature = InterpreterSupportImpl.singleton().prepareSignature(
-                        InterpreterUnresolvedSignature.create(InterpreterResolvedPrimitiveType.fromKind(JavaKind.Void), new JavaType[0]),
-                        false,
-                        /*- Should not need resolution */ null);
-        this.booleanStubSignature = InterpreterSupportImpl.singleton().prepareSignature(
-                        InterpreterUnresolvedSignature.create(InterpreterResolvedPrimitiveType.fromKind(JavaKind.Boolean), new JavaType[0]),
-                        false,
-                        /*- Should not need resolution */ null);
     }
 
     public static InterpreterKnownCompiledEntryPoints singleton() {
@@ -127,20 +111,6 @@ public class InterpreterKnownCompiledEntryPoints {
         T ptr = singleton().methodNotCompiledFtnPtr.getFunctionPointer();
         assert ptr.rawValue() != 0;
         return ptr;
-    }
-
-    /**
-     * The common no-argument, void-return signature used by the throwing stubs in this class.
-     */
-    public static PreparedSignature getStubSignature() {
-        return singleton().stubSignature;
-    }
-
-    /**
-     * The common no-argument, void-return signature used by the throwing stubs in this class.
-     */
-    public static PreparedSignature getBooleanStubSignature() {
-        return singleton().booleanStubSignature;
     }
 
     /**

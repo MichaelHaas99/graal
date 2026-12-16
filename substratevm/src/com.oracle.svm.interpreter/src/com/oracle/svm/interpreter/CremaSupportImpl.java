@@ -1181,7 +1181,6 @@ public class CremaSupportImpl implements CremaSupport {
                             _ -> resolved.forFailing(
                                             partialType.getThisJavaType(),
                                             InterpreterKnownCompiledEntryPoints.forErrorType(errorType),
-                                            InterpreterKnownCompiledEntryPoints.getStubSignature(),
                                             vtablePosForFailure));
         }
 

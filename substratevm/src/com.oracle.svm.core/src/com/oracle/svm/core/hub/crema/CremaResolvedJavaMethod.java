@@ -24,7 +24,6 @@
  */
 package com.oracle.svm.core.hub.crema;
 
-import com.oracle.svm.core.graal.code.PreparedSignature;
 import com.oracle.svm.core.jni.access.JNINativeLinkage;
 import com.oracle.svm.core.jni.headers.JNIMethodId;
 import com.oracle.svm.espresso.classfile.attributes.MethodParametersAttribute;
@@ -97,11 +96,6 @@ public interface CremaResolvedJavaMethod extends ResolvedJavaMethod {
      * @return the generic signature
      */
     String getGenericSignature();
-
-    /**
-     * Returns the precomputed JNI signature consumed by interpreter stubs.
-     */
-    PreparedSignature getJNIDowncallPreparedSignature();
 
     /**
      * Returns the JNI linkage used when a native method of a runtime-loaded Crema class is linked

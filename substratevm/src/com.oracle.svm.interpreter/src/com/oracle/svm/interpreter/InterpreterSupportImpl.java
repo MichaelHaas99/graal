@@ -29,14 +29,11 @@ import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_
 
 import java.lang.invoke.MethodType;
 import java.lang.reflect.Executable;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.function.Function;
 
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.c.function.CodePointer;
-import org.graalvm.nativeimage.impl.InternalPlatform;
 import org.graalvm.word.Pointer;
 import org.graalvm.word.SignedWord;
 import org.graalvm.word.UnsignedWord;
@@ -52,7 +49,6 @@ import com.oracle.svm.core.code.FrameSourceInfo;
 import com.oracle.svm.core.deopt.DeoptimizedFrame;
 import com.oracle.svm.core.deopt.Deoptimizer;
 import com.oracle.svm.core.deopt.SubstrateInstalledCode;
-import com.oracle.svm.core.graal.code.PreparedSignature;
 import com.oracle.svm.core.heap.ReferenceAccess;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.core.hub.DynamicHubUtils;
@@ -78,8 +74,6 @@ import com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaField;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaMethod;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaType;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedObjectType;
-import com.oracle.svm.jvmci.shared.code.SubstrateCallingConventionKind;
-import com.oracle.svm.jvmci.shared.code.SubstrateCallingConventionType;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.DisallowLayered;
@@ -89,16 +83,10 @@ import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.OriginalClassProvider;
 
 import jdk.vm.ci.code.BytecodeFrame;
-import jdk.vm.ci.code.CallingConvention;
-import jdk.vm.ci.code.StackSlot;
-import jdk.vm.ci.meta.AllocatableValue;
-import jdk.vm.ci.meta.JavaKind;
-import jdk.vm.ci.meta.JavaType;
 import jdk.vm.ci.meta.LineNumberTable;
 import jdk.vm.ci.meta.ResolvedJavaField;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
-import jdk.vm.ci.meta.Signature;
 
 @SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class, other = DisallowLayered.class)
 public final class InterpreterSupportImpl extends InterpreterSupport {
@@ -130,8 +118,6 @@ public final class InterpreterSupportImpl extends InterpreterSupport {
     private final int intrinsicMethodSlot;
     private final int intrinsicFrameSlot;
     private final int interpreterJNIDowncallMethodSlot;
-    private final ConcurrentHashMap<PreparedSignature, PreparedSignature> preparedSignatures;
-    private final ConcurrentHashMap<PreparedSignature, PreparedSignature> preparedJNISignatures;
 
     InterpreterSupportImpl(int bciSlot, int startBCISlot, int interpretedMethodSlot, int interpretedFrameSlot, int intrinsicMethodSlot, int intrinsicFrameSlot, int interpreterJNIDowncallMethodSlot,
                     InterpreterFrameAccess frameAccess) {
@@ -143,8 +129,6 @@ public final class InterpreterSupportImpl extends InterpreterSupport {
         this.intrinsicMethodSlot = intrinsicMethodSlot;
         this.intrinsicFrameSlot = intrinsicFrameSlot;
         this.interpreterJNIDowncallMethodSlot = interpreterJNIDowncallMethodSlot;
-        this.preparedSignatures = new ConcurrentHashMap<>();
-        this.preparedJNISignatures = new ConcurrentHashMap<>();
     }
 
     @Override
@@ -272,179 +256,12 @@ public final class InterpreterSupportImpl extends InterpreterSupport {
     }
 
     @Override
-    public PreparedSignature prepareSignature(Signature signature, boolean hasReceiver, ResolvedJavaType accessingClass) {
-        int count = signature.getParameterCount(false);
-
-        InterpreterStubSection stubSection = ImageSingletons.lookup(InterpreterStubSection.class);
-        int[] argumentTypes = new int[count + (hasReceiver ? 1 : 0)];
-
-        // The calling convention is always used with a caller perspective, i.e. sp is unmodified.
-        SubstrateCallingConventionType callingConventionType = SubstrateCallingConventionKind.Java.toType(true);
-        JavaType thisType = hasReceiver ? accessingClass : null;
-        JavaType returnType = signature.getReturnType(accessingClass);
-        CallingConvention callingConvention = stubSection.registerConfig.getCallingConvention(callingConventionType, returnType, signature.toParameterTypes(thisType), stubSection.valueKindFactory);
-
-        int gpRegisterIndex = 0;
-        int fpRegisterIndex = 0;
-        int index = 0;
-        if (hasReceiver) {
-            argumentTypes[0] = PreparedSignature.encodeArgumentType(JavaKind.Object, gpRegisterIndex, true);
-            index++;
-            gpRegisterIndex++;
-        }
-        for (int i = 0; i < count; i++, index++) {
-            AllocatableValue allocatableValue = callingConvention.getArgument(index);
-            JavaKind argKind = signature.getParameterKind(i);
-            int value;
-            if (allocatableValue instanceof StackSlot stackSlot) {
-                // Both, in the enter- and leavestub we want the "outgoing semantics".
-                value = stackSlot.getOffset(0);
-            } else if (argKind.isNumericFloat()) {
-                value = fpRegisterIndex++;
-            } else {
-                value = gpRegisterIndex++;
-            }
-            boolean isRegister = !(allocatableValue instanceof StackSlot);
-            argumentTypes[index] = PreparedSignature.encodeArgumentType(argKind, value, isRegister);
-        }
-        return preparedSignature(signature.getReturnKind(), argumentTypes, callingConvention.getStackSize());
-    }
-
-    public PreparedSignature preparedSignature(JavaKind returnKind, int[] argumentTypes, int stackSize) {
-        return preparedSignatures.computeIfAbsent(new PreparedSignature(returnKind, argumentTypes, stackSize), Function.identity());
-    }
-
-    @Override
-    public PreparedSignature prepareJNIDowncallSignature(Signature signature, boolean hasReceiver, ResolvedJavaType accessingClass) {
-        InterpreterStubSection stubSection = ImageSingletons.lookup(InterpreterStubSection.class);
-        ResolvedJavaType wordType = DynamicHubUtils.getInterpreterType(DynamicHub.fromClass(stubSection.target.wordJavaKind.toJavaClass()));
-
-        int parameterCount = signature.getParameterCount(false);
-        JavaType[] parameterTypes = new JavaType[parameterCount + 2];
-        int[] argumentTypes = new int[parameterTypes.length];
-        parameterTypes[0] = wordType;
-        parameterTypes[1] = wordType;
-        for (int i = 0; i < parameterCount; i++) {
-            JavaType parameterType = signature.getParameterType(i, accessingClass);
-            parameterTypes[i + 2] = parameterType.getJavaKind() == JavaKind.Object ? wordType : parameterType;
-        }
-
-        JavaType returnType = signature.getReturnType(accessingClass);
-        if (returnType.getJavaKind() == JavaKind.Object) {
-            returnType = wordType;
-        }
-
-        CallingConvention callingConvention = stubSection.registerConfig.getCallingConvention(SubstrateCallingConventionKind.Native.toType(true), returnType, parameterTypes,
-                        stubSection.valueKindFactory);
-        int gpRegisterIndex = 0;
-        int fpRegisterIndex = 0;
-        for (int i = 0; i < argumentTypes.length; i++) {
-            /*
-             * We need to keep using signature.getParameterKind here and not use parameterTypes
-             * since leaveInterpreterForJNIDowncall relies on that to decide what to wrap into a handle.
-             */
-            AllocatableValue allocatableValue = callingConvention.getArgument(i);
-            JavaKind argKind = i < 2 ? stubSection.target.wordJavaKind : signature.getParameterKind(i - 2);
-            int value;
-            if (allocatableValue instanceof StackSlot stackSlot) {
-                value = stackSlot.getOffset(0);
-            } else if (Platform.includedIn(InternalPlatform.WINDOWS_BASE.class) && Platform.includedIn(Platform.AMD64.class)) {
-                value = i;
-            } else if (argKind.isNumericFloat()) {
-                value = fpRegisterIndex++;
-            } else {
-                value = gpRegisterIndex++;
-            }
-            boolean isRegister = !(allocatableValue instanceof StackSlot);
-            argumentTypes[i] = PreparedSignature.encodeArgumentType(argKind, value, isRegister);
-        }
-        return preparedJNISignature(signature.getReturnKind(), argumentTypes, callingConvention.getStackSize());
-    }
-
-    public PreparedSignature preparedJNISignature(JavaKind returnKind, int[] argumentTypes, int stackSize) {
-        return preparedJNISignatures.computeIfAbsent(new PreparedSignature(returnKind, argumentTypes, stackSize), Function.identity());
-    }
-
-    @Override
     public Class<?> toClass(ResolvedJavaType resolvedJavaType) {
         /*
          * A resolved java type, at runtime, will always have a Java class. Hence, the below will
          * never throw the implicit NPE as checked by getJavaClass().
          */
         return ((InterpreterResolvedJavaType) resolvedJavaType).getJavaClass();
-    }
-
-    @Override
-    public PreparedSignature prepareJNIUpcallVarargsSignature(Signature signature, ResolvedJavaType accessingClass, boolean nonVirtual) {
-        InterpreterStubSection stubSection = ImageSingletons.lookup(InterpreterStubSection.class);
-
-        ResolvedJavaType wordType = DynamicHubUtils.getInterpreterType(DynamicHub.fromClass(stubSection.target.wordJavaKind.toJavaClass()));
-
-        int parameterCount = signature.getParameterCount(false);
-        int startIndex = (nonVirtual ? 4 : 3);
-        JavaType[] parameterTypes = new JavaType[parameterCount + startIndex];
-        int[] argumentTypes = new int[parameterTypes.length];
-        parameterTypes[0] = wordType;
-        parameterTypes[1] = wordType;
-        parameterTypes[2] = wordType;
-        if (nonVirtual) {
-            parameterTypes[3] = wordType;
-        }
-        for (int i = 0; i < parameterCount; i++) {
-            parameterTypes[i + startIndex] = toJNIVarargsParameterType(signature, accessingClass, i, wordType);
-        }
-
-        JavaType returnType = signature.getReturnType(accessingClass);
-        if (returnType.getJavaKind() == JavaKind.Object) {
-            // handle
-            returnType = wordType;
-        }
-
-        CallingConvention callingConvention = stubSection.registerConfig.getCallingConvention(SubstrateCallingConventionKind.Native.toType(true), returnType, parameterTypes,
-                        stubSection.valueKindFactory);
-        int gpRegisterIndex = 0;
-        int fpRegisterIndex = 0;
-        for (int i = 0; i < argumentTypes.length; i++) {
-            JavaKind argKind = i < startIndex ? stubSection.target.wordJavaKind : toJNIVarargsParameterKind(signature.getParameterKind(i - startIndex), stubSection.target.wordJavaKind);
-            int value;
-            boolean isRegister = true;
-            if (callingConvention.getArgument(i) instanceof StackSlot stackSlot) {
-                value = stackSlot.getOffset(0);
-                isRegister = false;
-            } else if (Platform.includedIn(InternalPlatform.WINDOWS_BASE.class) && Platform.includedIn(Platform.AMD64.class)) {
-                value = i;
-            } else if (argKind == JavaKind.Float || argKind == JavaKind.Double) {
-                value = fpRegisterIndex++;
-            } else {
-                value = gpRegisterIndex++;
-            }
-            argumentTypes[i] = PreparedSignature.encodeArgumentType(argKind, value, isRegister);
-        }
-        return preparedJNISignature(signature.getReturnKind(), argumentTypes, PreparedSignature.UNKNOWN_STACK_SIZE);
-    }
-
-    private static JavaType toJNIVarargsParameterType(Signature signature, ResolvedJavaType accessingClass, int index, ResolvedJavaType wordType) {
-        JavaKind kind = signature.getParameterKind(index);
-        if (kind == JavaKind.Object) {
-            // handle
-            return wordType;
-        } else if (kind == JavaKind.Boolean || kind == JavaKind.Byte || kind == JavaKind.Short || kind == JavaKind.Char) {
-            // C varargs promote sub-words to int (C99, 6.5.2.2-6)
-            return DynamicHubUtils.getInterpreterType(DynamicHub.fromClass(int.class));
-        } else if (kind == JavaKind.Float) {
-            // C varargs promote float to double (C99, 6.5.2.2-6)
-            return DynamicHubUtils.getInterpreterType(DynamicHub.fromClass(double.class));
-        }
-        return signature.getParameterType(index, accessingClass);
-    }
-
-    private static JavaKind toJNIVarargsParameterKind(JavaKind kind, JavaKind wordKind) {
-        return switch (kind) {
-            case Boolean, Byte, Short, Char -> JavaKind.Int;
-            case Float -> JavaKind.Double;
-            case Object -> wordKind;
-            default -> kind;
-        };
     }
 
     @Override

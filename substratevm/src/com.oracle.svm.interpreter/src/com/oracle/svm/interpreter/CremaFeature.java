@@ -207,8 +207,6 @@ public class CremaFeature implements InternalFeature {
             iUniverse.mirrorSVMVTable(hType, objectType -> accessImpl.getHeapScanner().rescanField(objectType, vtableHolderField, reason));
         }
 
-        InterpreterFeature.prepareSignatures();
-
         accessImpl.registerAsImmutable(CremaSupport.singleton());
         accessImpl.registerAsImmutable(InterpreterForeignFunctionsSupport.singleton());
         CremaSupport.singleton().setEnterDirectInterpreterStubEntryPoint(MethodRefSupport.createMethodPointer(hUniverse.lookup(enterDirectInterpreterStub)));
