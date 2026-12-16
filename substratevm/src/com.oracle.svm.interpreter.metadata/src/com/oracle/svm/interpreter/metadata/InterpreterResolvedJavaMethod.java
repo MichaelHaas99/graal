@@ -51,6 +51,7 @@ import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReferenceFieldUpdater;
 import java.util.function.Function;
+import java.util.function.UnaryOperator;
 
 import org.graalvm.nativeimage.ImageInfo;
 import org.graalvm.nativeimage.Platform;
@@ -86,6 +87,7 @@ import com.oracle.svm.espresso.classfile.descriptors.ParserSymbols;
 import com.oracle.svm.espresso.classfile.descriptors.Signature;
 import com.oracle.svm.espresso.classfile.descriptors.Symbol;
 import com.oracle.svm.espresso.classfile.descriptors.Type;
+import com.oracle.svm.espresso.classfile.descriptors.TypeSymbols;
 import com.oracle.svm.espresso.shared.meta.SignaturePolymorphicIntrinsic;
 import com.oracle.svm.espresso.shared.resolver.CallKind;
 import com.oracle.svm.guest.staging.core.heap.UnknownObjectField;
@@ -259,6 +261,11 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
 
     private final SignaturePolymorphicIntrinsic intrinsic;
 
+    private static final WeakArrayCache<byte[]> SIGNATURE_KINDS = WeakArrayCache.forByteArrays(UnaryOperator.identity());
+
+    /** Basic types for the receiver (if present), declared parameters, and return kind, in that order. */
+    private final byte[] signatureKinds;
+
     // Only called during universe building
     @Platforms(Platform.HOSTED_ONLY.class)
     private InterpreterResolvedJavaMethod(AnalysisMethod originalMethod, Symbol<Name> name, int maxLocals, int maxStackSize, int flags,
@@ -272,6 +279,7 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
         this.declaringClass = MetadataUtil.requireNonNull(declaringClass);
         this.signature = MetadataUtil.requireNonNull(signature);
         this.signatureSymbol = MetadataUtil.requireNonNull(signatureSymbol);
+        this.signatureKinds = computeSignatureKinds(SymbolsSupport.getSignatures().parsed(signatureSymbol), hasReceiver());
         this.preparedSignature = preparedSignature;
         this.interpretedCode = code;
         this.exceptionHandlers = exceptionHandlers;
@@ -301,6 +309,7 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
         this.signature = MetadataUtil.requireNonNull(signature);
         this.preparedSignature = MetadataUtil.requireNonNull(preparedSignature);
         this.signatureSymbol = MetadataUtil.requireNonNull(signatureSymbol);
+        this.signatureKinds = computeSignatureKinds(SymbolsSupport.getSignatures().parsed(signatureSymbol), hasReceiver());
         this.interpretedCode = code;
         this.exceptionHandlers = exceptionHandlers;
         this.lineNumberTable = lineNumberTable;
@@ -325,6 +334,7 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
         this.declaringClass = MetadataUtil.requireNonNull(declaringClass);
         this.signature = MetadataUtil.requireNonNull(signature);
         this.signatureSymbol = MetadataUtil.requireNonNull(signatureSymbol);
+        this.signatureKinds = computeSignatureKinds(SymbolsSupport.getSignatures().parsed(signatureSymbol), hasReceiver());
         // not bytecode-interpretable
         this.interpretedCode = null;
         this.exceptionHandlers = null;
@@ -360,7 +370,9 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
             this.interpretedCode = null;
             this.lineNumberTable = null;
         }
-        this.signature = CremaMethodAccess.toJVMCI(m.getSignature(), SymbolsSupport.getTypes());
+        Symbol<Type>[] parsedSignature = SymbolsSupport.getSignatures().parsed(signatureSymbol);
+        this.signature = CremaMethodAccess.toJVMCI(parsedSignature);
+        this.signatureKinds = computeSignatureKinds(parsedSignature, hasReceiver());
 
         this.vtableIndex = vtableIndex;
 
@@ -457,6 +469,18 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
         var method = this.ristrettoMethod;
         assert method != null : "If CAS for null fails must have written a method already";
         return method;
+    }
+
+    private static byte[] computeSignatureKinds(Symbol<Type>[] parsedSignature, boolean hasReceiver) {
+        int receiverCount = hasReceiver ? 1 : 0;
+        byte[] kinds = new byte[receiverCount + parsedSignature.length];
+        if (hasReceiver) {
+            kinds[0] = Constants.JVM_ArrayType_Object;
+        }
+        for (int i = 0; i < parsedSignature.length; i++) {
+            kinds[receiverCount + i] = (byte) TypeSymbols.getJavaKind(parsedSignature[i]).getBasicType();
+        }
+        return SIGNATURE_KINDS.getOrCreate(kinds);
     }
 
     private static Symbol<Signature> toSymbol(InterpreterUnresolvedSignature jvmciSignature) {
@@ -761,6 +785,33 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
     @Override
     public final InterpreterUnresolvedSignature getSignature() {
         return signature;
+    }
+
+    /** The shared signature kinds are read-only. The last byte encodes the return kind. */
+    final byte[] getSignatureKinds() {
+        return signatureKinds;
+    }
+
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    public final int getArgumentCount() {
+        return signatureKinds.length - 1;
+    }
+
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    public final int getArgumentBasicType(int index) {
+        assert index >= 0 && index < getArgumentCount();
+        return signatureKinds[index];
+    }
+
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    public final byte getReturnBasicType() {
+        return signatureKinds[signatureKinds.length - 1];
+    }
+
+    @Override
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    public final boolean hasReceiver() {
+        return (flags & Modifier.STATIC) == 0;
     }
 
     @Override

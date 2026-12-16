@@ -3393,7 +3393,7 @@ public final class Interpreter {
                  * be retained until invocation returns. Boxing during preparation may safepoint
                  * between individual pops; this does not make argument preparation atomic.
                  */
-                virtualStack.popArguments(callerFrame, linkedInvoke.argumentKinds, calleeArgs, linkedInvoke.getAppendix(opcode), opcode != INVOKESTATIC);
+                virtualStack.popArguments(callerFrame, linkedInvoke.signatureKinds, calleeArgs, linkedInvoke.getAppendix(opcode), opcode != INVOKESTATIC);
             }
             byte receiverCheckKind = linkedInvoke.getReceiverCheckKind(opcode);
             if (linkedInvoke.hasReceiver(opcode)) {
@@ -3423,7 +3423,7 @@ public final class Interpreter {
             } else {
                 retObj = InterpreterToVM.dispatchInvocation(linkedInvoke.seedMethod, calleeArgs, linkedInvoke.callKind, stayInInterpreter, false);
             }
-            virtualStack.pushBasicType(callerFrame, retObj, linkedInvoke.returnKind);
+            virtualStack.pushBasicType(callerFrame, retObj, linkedInvoke.returnKind());
             callerFrame.finishInvocation(curBCI + Bytecodes.lengthOf(opcode));
         }
 

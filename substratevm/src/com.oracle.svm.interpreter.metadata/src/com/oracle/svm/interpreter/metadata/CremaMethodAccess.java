@@ -65,7 +65,10 @@ public interface CremaMethodAccess extends WithModifiers, MethodAccess<Interpret
     }
 
     static InterpreterUnresolvedSignature toJVMCI(Symbol<Signature> parserSignature, TypeSymbols typeSymbols) {
-        Symbol<Type>[] parsed = SignatureSymbols.parse(typeSymbols, parserSignature);
+        return toJVMCI(SignatureSymbols.parse(typeSymbols, parserSignature));
+    }
+
+    static InterpreterUnresolvedSignature toJVMCI(Symbol<Type>[] parsed) {
         assert parsed.length > 0;
         int parameterCount = SignatureSymbols.parameterCount(parsed);
         JavaType[] parameters = new JavaType[parameterCount];

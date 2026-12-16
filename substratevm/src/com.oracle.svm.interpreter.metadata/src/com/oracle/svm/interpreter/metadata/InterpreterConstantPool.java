@@ -65,7 +65,6 @@ import jdk.graal.compiler.api.directives.GraalDirectives;
 import jdk.internal.misc.Unsafe;
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaField;
-import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.JavaMethod;
 import jdk.vm.ci.meta.JavaType;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
@@ -575,10 +574,10 @@ public class InterpreterConstantPool extends ConstantPool implements jdk.vm.ci.m
     }
 
     /**
-     * Cached invoke linkage together with the handler-ready call shape. {@link #argumentKinds}
-     * contains one {@link JavaKind#getBasicType() basic type} per Java argument, including the
-     * receiver at index zero when {@link #hasReceiver} is true, and {@link #returnKind} uses the
-     * same encoding.
+     * Cached invoke linkage together with the handler-ready call shape. {@link #signatureKinds}
+     * shares the seed method's read-only basic types. The first {@link #argumentCount} entries are
+     * Java arguments, including the receiver at index zero when {@link #hasReceiver} is true. The
+     * last entry encodes the {@linkplain #returnKind() return kind}.
      */
     public static final class LinkedInvoke {
         public static final byte NO_TYPE_CHECK = 0;
@@ -589,8 +588,7 @@ public class InterpreterConstantPool extends ConstantPool implements jdk.vm.ci.m
         public final InterpreterResolvedJavaMethod seedMethod;
         public final CallKind callKind;
         public final Object appendix;
-        public final byte[] argumentKinds;
-        public final byte returnKind;
+        public final byte[] signatureKinds;
         public final short argumentCount;
         public final boolean hasReceiver;
         /**
@@ -605,9 +603,11 @@ public class InterpreterConstantPool extends ConstantPool implements jdk.vm.ci.m
             this.seedMethod = seedMethod;
             this.callKind = callKind;
             this.appendix = appendix;
-            InterpreterUnresolvedSignature signature = seedMethod.getSignature();
-            this.returnKind = (byte) signature.getReturnKind().getBasicType();
-            this.hasReceiver = !seedMethod.isStatic();
+            this.hasReceiver = seedMethod.hasReceiver();
+            this.signatureKinds = seedMethod.getSignatureKinds();
+            int count = signatureKinds.length - 1;
+            assert count <= 256;
+            this.argumentCount = (short) count;
             byte checkKind = switch (opcode) {
                 case Bytecodes.INVOKESTATIC, Bytecodes.INVOKEVIRTUAL -> NO_TYPE_CHECK;
                 case Bytecodes.INVOKEINTERFACE -> SYMBOLIC_TYPE_CHECK;
@@ -629,18 +629,10 @@ public class InterpreterConstantPool extends ConstantPool implements jdk.vm.ci.m
                 }
             }
             this.receiverCheckKind = checkKind;
+        }
 
-            int count = signature.getParameterCount(hasReceiver);
-            assert count <= 256;
-            this.argumentCount = (short) count;
-            this.argumentKinds = new byte[count];
-            int argumentIndex = 0;
-            if (hasReceiver) {
-                argumentKinds[argumentIndex++] = (byte) JavaKind.Object.getBasicType();
-            }
-            for (int parameterIndex = 0; parameterIndex < signature.getParameterCount(false); parameterIndex++) {
-                argumentKinds[argumentIndex++] = (byte) signature.getParameterKind(parameterIndex).getBasicType();
-            }
+        public byte returnKind() {
+            return signatureKinds[signatureKinds.length - 1];
         }
 
         public boolean hasReceiver(int opcode) {
